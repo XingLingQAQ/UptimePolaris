@@ -1,0 +1,1 @@
+import{j as r}from"./react-BhyzqbVt.js";import{a8 as e}from"./index-BfeEKO_J.js";import{H as i}from"./heroui-D7bYfOLA.js";import"./router-CHcgtwCo.js";import"./motion-Ia6kL1jR.js";function d({children:o}){return r.jsx(i,{reducedMotion:"never",disableRipple:!0,children:r.jsx(e,{children:o})})}export{d as ConsoleProviders};

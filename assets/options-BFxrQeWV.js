@@ -1,0 +1,1 @@
+const t="https://cloudflare-dns.com/dns-query";function e(r){if(!r)return{};try{const n=JSON.parse(r);return!n||typeof n!="object"||Array.isArray(n)?{}:n}catch{return{}}}function o(r){return String(r.tag_id??r.id)}function i(r){return`${window.location.origin}/api/public/push/${encodeURIComponent(r)}`}export{t as D,i as a,e as p,o as t};
