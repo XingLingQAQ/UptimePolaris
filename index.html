@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Uptime Polaris — Interactive Demo</title>
+    <title>Uptime Polaris</title>
     <!-- Served by the Worker, generated from a single source of truth.
          The tab icon is the bare mark; iOS home-screen icons need their own
          opaque surface, so that variant gets the container.
@@ -17,8 +17,9 @@
          图标由 Worker 从统一来源生成；标签页使用裸标记，iOS 主屏图标需要不透明底板。
          `v` 必须与 ICON_VERSION、BRAND_ICON_VERSION 一致，测试会检查三者；版本参数
          避免浏览器长期缓存旧图标。静态 HTML 无法依靠运行时辅助函数添加这些引用。 -->
-    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
-        <meta name="theme-color" content="#006FEE" />
+    <link rel="icon" type="image/svg+xml" href="/api/public/icon?v=3" />
+    <link rel="apple-touch-icon" href="/api/public/icon?v=3&amp;size=180&amp;container=1" />
+    <meta name="theme-color" content="#006FEE" />
     <script>
       (function () {
         var stored = null;
@@ -70,13 +71,13 @@
         }
       })();
     </script>
-    <script type="module" crossorigin src="./assets/index-BxSenbB2.js"></script>
-    <link rel="modulepreload" crossorigin href="./assets/preload-DMGCcr4D.js">
-    <link rel="modulepreload" crossorigin href="./assets/react-BhyzqbVt.js">
-    <link rel="modulepreload" crossorigin href="./assets/router-CHcgtwCo.js">
-    <link rel="modulepreload" crossorigin href="./assets/motion-Ia6kL1jR.js">
-    <link rel="modulepreload" crossorigin href="./assets/shared-jbTC5Bre.js">
-    <link rel="stylesheet" crossorigin href="./assets/index-Div_Ps6o.css">
+    <script type="module" crossorigin src="/assets/index-CgqrxMJ_.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/preload-DD1OZmLC.js">
+    <link rel="modulepreload" crossorigin href="/assets/react-BhyzqbVt.js">
+    <link rel="modulepreload" crossorigin href="/assets/router-FQu3zzM8.js">
+    <link rel="modulepreload" crossorigin href="/assets/motion-Ia6kL1jR.js">
+    <link rel="modulepreload" crossorigin href="/assets/shared-Bx-01vRx.js">
+    <link rel="stylesheet" crossorigin href="/assets/index-BpPm1BTq.css">
   </head>
   <body>
     <!-- THESIS: The public machine page speaks the console's own language: fleet strip, sticky toolbar, cards or one grouped ledger, a dotted world map, comparison and a wall display.
