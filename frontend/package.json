@@ -16,7 +16,7 @@
     "@formkit/auto-animate": "^0.10.0",
     "@heroui/react": "^2.8.10",
     "@heroui/theme": "2.4.26",
-    "@sankyu/react-circle-flags": "^1.6.8",
+    "@sankyu/react-circle-flags": "^1.6.9",
     "clsx": "^2.1.1",
     "countup.js": "^2.9.0",
     "dayjs": "^1.11.23",
