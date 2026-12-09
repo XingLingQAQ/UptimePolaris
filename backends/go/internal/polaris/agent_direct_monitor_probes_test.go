@@ -157,7 +157,7 @@ func TestDirectMonitorProbeAPI(t *testing.T) {
 	}
 	for _, raw := range targets {
 		target := object(raw)
-		if str(target, "source_version") != sourceVersion(load("monitor", str(target, "monitor_id"))) {
+		if str(target, "source_version") != sourceVersion(load("monitor", str(target, "monitor_id")), id) {
 			t.Fatal("source version")
 		}
 		for _, key := range []string{"check_source", "check_sources", "check_consensus"} {
@@ -212,9 +212,9 @@ func TestDirectMonitorProbeAPI(t *testing.T) {
 	}
 	now := time.Now().Unix()
 	slot := now / 60 * 60
-	sample := Object{"monitor_id": single["id"], "source_version": sourceVersion(single), "scheduled_at": slot, "observed_at": now, "status": 1, "latency_ms": 12.5, "status_code": 200, "message": ""}
+	sample := Object{"monitor_id": single["id"], "source_version": sourceVersion(single, id), "scheduled_at": slot, "observed_at": now, "status": 1, "latency_ms": 12.5, "status_code": 200, "message": ""}
 	multiSample := clone(sample)
-	multiSample["monitor_id"], multiSample["source_version"] = multi["id"], sourceVersion(multi)
+	multiSample["monitor_id"], multiSample["source_version"] = multi["id"], sourceVersion(multi, id)
 	path, push := "/api/public/agent/probe-results/"+secret, "/api/public/agent/push/"+secret
 	frame := func(samples []any) Object {
 		return Object{"jsonrpc": "2.0", "id": 1, "method": "probe_results", "params": Object{"samples": samples}}
@@ -334,6 +334,7 @@ func TestDirectMonitorProbeAPI(t *testing.T) {
 	call("POST", push, []any{frame(batch), frame([]any{sample})}, 413)
 	secondSample := clone(multiSample)
 	secondSample["status"] = 0
+	secondSample["source_version"] = sourceVersion(multi, str(second, "id"))
 	results := make(chan Object, 2)
 	var group sync.WaitGroup
 	for i := 0; i < 2; i++ {
@@ -358,7 +359,7 @@ func TestDirectMonitorProbeAPI(t *testing.T) {
 		t.Fatal(stored)
 	}
 	prefix := str(single, "id") + ":" + id
-	plan, err := s.app.store.db.Query("EXPLAIN QUERY PLAN "+directMonitorSamplesQuery(s.app.store), prefix+":", prefix+";", sourceVersion(single), now-86400)
+	plan, err := s.app.store.db.Query("EXPLAIN QUERY PLAN "+directMonitorSamplesQuery(s.app.store), prefix+":", prefix+";", sourceVersion(single, id), now-86400)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +425,7 @@ func TestDirectMonitorProbeAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	mixedSample := clone(sample)
-	mixedSample["monitor_id"], mixedSample["source_version"] = mixed["id"], sourceVersion(mixed)
+	mixedSample["monitor_id"], mixedSample["source_version"] = mixed["id"], sourceVersion(mixed, id)
 	call("POST", push, frame([]any{mixedSample}), 200)
 	poll = call("GET", "/api/public/agent/jobs/"+str(legacy, "token"), nil, 200)
 	var mixedJob Object

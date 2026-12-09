@@ -255,7 +255,7 @@ func (a *App) agentRoutes() {
 				return e
 			}
 			for _, m := range monitors {
-				if str(m, "agent_id") == id {
+				if str(m, "agent_id") == id || monitorUsesAgent(m, id) {
 					return failure("agent_in_use", 409)
 				}
 			}
@@ -419,8 +419,11 @@ func (a *App) machineHistory(ctx context.Context, id string, since, until, step 
 	return aggregateMachineHistory(selected, step), nil
 }
 
-func (a *App) evaluateAgentAlerts(ctx context.Context, m, machine Object, result CheckResult) CheckResult {
-	state, _ := a.store.get(ctx, "alert_state", str(m, "id"))
+func (a *App) evaluateAgentAlerts(ctx context.Context, m, machine Object, result CheckResult) (CheckResult, error) {
+	state, err := a.store.get(ctx, "alert_state", str(m, "id"))
+	if err != nil {
+		return CheckResult{}, err
+	}
 	if state == nil {
 		state = Object{}
 	}
@@ -486,9 +489,11 @@ func (a *App) evaluateAgentAlerts(ctx context.Context, m, machine Object, result
 	}
 	if fresh {
 		state["_observed_at"] = now
-		_ = a.store.put(ctx, "alert_state", str(m, "id"), state)
+		if err := a.store.put(ctx, "alert_state", str(m, "id"), state); err != nil {
+			return CheckResult{}, err
+		}
 	}
-	return result
+	return result, nil
 }
 
 var runtimeConfigCoreKeys = []string{"sample_interval_secs", "report_interval_secs", "include_nics", "exclude_nics", "include_mounts", "exclude_mounts", "auto_update"}

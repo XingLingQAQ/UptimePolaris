@@ -53,7 +53,7 @@ try {
     throw error;
   }
   await build({
-    entryPoints: ['test/db/postgres-real.test.mjs'],
+    entryPoints: [process.argv[2] ?? 'test/db/postgres-real.test.mjs'],
     outfile: output,
     bundle: true,
     platform: 'node',

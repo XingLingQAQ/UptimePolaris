@@ -111,6 +111,23 @@ test('duplicate IDs do not silently attach state to the wrong item', () => {
   assert.equal(result.issues[0].code, 'subscription_item_duplicate');
 });
 
+test('skipped items make the catalog incomplete even when issue output is capped', () => {
+  const data = kuma([1, 2]);
+  data.heartbeats.heartbeatList['1'] = Array(10001).fill(data.heartbeats.heartbeatList['1'][0]);
+  const limited = parseSubscriptionResponses(KUMA_SUBSCRIPTION, data, now);
+  assert.equal(limited.complete, false);
+  assert.deepEqual(limited.items.map(item => item.sourceItemId), ['2']);
+  assert.equal(limited.issues[0].code, 'subscription_limit_exceeded');
+
+  const noisy = kuma([2, 1]);
+  noisy.heartbeats.heartbeatList['2'] = Array(101).fill({ status: 99, time: '2026-11-19 23:59:00', ping: null });
+  noisy.heartbeats.heartbeatList['1'] = data.heartbeats.heartbeatList['1'];
+  const capped = parseSubscriptionResponses(KUMA_SUBSCRIPTION, noisy, now);
+  assert.equal(capped.issues.length, 100);
+  assert.equal(capped.issues.some(issue => issue.code === 'subscription_limit_exceeded'), false);
+  assert.equal(capped.complete, false);
+});
+
 test('source update time is not a snapshot observation time', () => {
   const result = parseSubscriptionResponses(STATUSPAGE_SUBSCRIPTION, { status: { components: [
     { id: 'group', name: 'Group', group: true },

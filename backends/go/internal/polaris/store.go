@@ -151,22 +151,6 @@ func openStore(ctx context.Context, databaseURL string, newPostgres bool) (*Stor
 			return nil, &databaseOpenError{}
 		}
 	}
-	if err = s.upgradeAIPresentation(ctx); err != nil {
-		db.Close()
-		return nil, &databaseOpenError{}
-	}
-	if err = s.upgradeAICheckRevisions(ctx); err != nil {
-		db.Close()
-		return nil, &databaseOpenError{}
-	}
-	if err = s.upgradeAIPricing(ctx); err != nil {
-		db.Close()
-		return nil, &databaseOpenError{}
-	}
-	if err = s.upgradeHostMonitor(ctx); err != nil {
-		db.Close()
-		return nil, &databaseOpenError{}
-	}
 	return s, nil
 }
 

@@ -152,37 +152,6 @@ func (a *App) aiEnabled(ctx context.Context) (bool, error) {
 	return boolean(object(state["config"])["aiEnabled"]), err
 }
 
-func (s *Store) upgradeAIPresentation(ctx context.Context) error {
-	return s.mutateDomain(ctx, domainPresentation, func(tx *transaction) error {
-		state, err := tx.get("config", "presentation")
-		if err != nil {
-			return err
-		}
-		if state == nil {
-			channels, err := tx.list("ai_channel")
-			if err != nil || len(channels) == 0 {
-				return err
-			}
-			config := defaultPresentation()
-			config["aiEnabled"] = true
-			return tx.put("config", "presentation", Object{"config": config, "revision": uuid()})
-		}
-		config := object(state["config"])
-		if _, present := config["aiEnabled"]; present {
-			return nil
-		}
-		channels, err := tx.list("ai_channel")
-		if err != nil {
-			return err
-		}
-		config["aiEnabled"] = len(channels) > 0
-		config["aiOnMonitorPage"] = true
-		object(config["pages"])["ai"] = Object{"theme": nil, "themeOptions": Object{}}
-		state["revision"] = uuid()
-		return tx.put("config", "presentation", state)
-	})
-}
-
 func aiResponseText(body Object, protocol string) string {
 	texts := []string{}
 	appendBlocks := func(value any, kind string) {

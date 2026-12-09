@@ -2,7 +2,7 @@ import { AnimatePresence, LayoutGroup, motion, useIsPresent } from 'framer-motio
 import { CustomLayoutBlock } from '@/components/layout/CustomLayoutBlocks';
 import { LayoutBlockWrapper } from '@/components/layout/LayoutBlockWrapper';
 import { usePreviewInteraction } from '@/config/preview-draft';
-import { isCustomBlockType, normalizePageLayout, type PageLayoutBlock, type PageLayoutConfig } from '@/lib/page-layout';
+import { isCustomBlockType, normalizePageLayout, type PageLayoutBlock } from '@/lib/page-layout';
 import { NAV_TRANSITION, FEEDBACK_TRANSITION } from '@/lib/motion';
 import { MotionDisclosure } from '@/components/ui/MotionDisclosure';
 import { Drawer, Modal, Dropdown, Select } from '@/components/ui/MotionOverlays';
@@ -88,19 +88,6 @@ const ALL_TAGS = '\u0000all-tags';
 
 /** The buckets the status filter accepts, from the overview tiles or `?state=`. / 状态筛选接受的类别，来源为概览指标或 `?state=`。 */
 const STATE_BUCKETS = ['up', 'warn', 'pending', 'down', 'paused'] as const;
-
-const FALLBACK_ADMIN_MONITORS_LAYOUT: PageLayoutConfig = {
-  version: 1,
-  preset: 'default',
-  list: {
-    blocks: [
-      { id: 'monitor_stats', type: 'monitor_stats', visible: true, collapsed: false },
-      { id: 'filter_toolbar', type: 'filter_toolbar', visible: true, collapsed: false },
-      { id: 'monitor_table', type: 'monitor_table', visible: true, collapsed: false },
-    ],
-  },
-};
-
 
 /** 展示监控总览，并协调筛选、编辑和即时检查。 / Display the monitor overview and coordinate filtering, editing, and immediate checks. */
 export function MonitorsPage() {
@@ -298,8 +285,7 @@ export function MonitorsPage() {
           if (m.active) return false;
         } else {
           if (!m.active) return false;
-          const st = m.st ?? null;
-          const bucket = st === 1 ? 'up' : st === 2 ? 'warn' : st === 4 ? 'pending' : 'down';
+          const bucket = toneForStatus(m.st ?? null);
           if (bucket !== statusFilter) return false;
         }
       }
@@ -365,14 +351,10 @@ export function MonitorsPage() {
     .filter((bucket) => counts[bucket] > 0 || statusFilter === bucket)
     .map((bucket) => ({ value: bucket as string, label: t(`stat.${bucket}`), count: counts[bucket] }));
 
-  const panelLayout = typeof usePanelLayout === 'function' ? usePanelLayout('admin_monitors') : FALLBACK_ADMIN_MONITORS_LAYOUT;
-  const preview = typeof usePreviewInteraction === 'function'
-    ? usePreviewInteraction('admin_monitors')
-    : { isPreview: false, kind: null, draft: null, selectedBlockId: null, hoveredBlockId: null, selectBlock: () => {} };
+  const panelLayout = usePanelLayout('admin_monitors');
+  const preview = usePreviewInteraction('admin_monitors');
   const effectiveLayout = useMemo(
-    () => (typeof normalizePageLayout === 'function'
-      ? normalizePageLayout('admin_monitors', preview.draft?.pageLayout ?? panelLayout)
-      : panelLayout),
+    () => normalizePageLayout('admin_monitors', preview.draft?.pageLayout ?? panelLayout),
     [preview.draft?.pageLayout, panelLayout],
   );
   const layoutBlocks = effectiveLayout.list?.blocks ?? [];

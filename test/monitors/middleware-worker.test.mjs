@@ -35,6 +35,11 @@ try {
   assert.ok(['dns', 'tls', 'websocket', ...types].every(type => caps.monitoring.types.includes(type)));
   assert.deepEqual(caps.monitoring.nativeTypes, ['http', 'http_chain', 'tcp']);
   const secret = 'orchid/probe+value';
+  for (const options_json of ['not json', 'null', '[]', 'true']) {
+    for (const path of ['/api/monitors', '/api/monitors/check']) {
+      assert.equal((await request(path, 'POST', { name: 'Invalid options', type: 'redis', target: 'example.com:6379', options_json }, 400)).error, 'options_json_invalid');
+    }
+  }
   for (const [index, type] of types.entries()) {
     assert.ok(caps.monitoring.types.includes(type)); assert.ok(!caps.monitoring.nativeTypes.includes(type));
     const input = { name: 'Middleware', type, target: 'example.com', options_json: { password: secret } };

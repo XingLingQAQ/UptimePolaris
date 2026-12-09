@@ -58,6 +58,7 @@ import { recordTickUsage } from '../settings/usage';
 import { commitTickWrites, TickLeaseLost, type TickWriteBatch } from './tick-commit';
 import { queueRouting } from '../queue/control';
 import { enqueueDueChecks } from '../queue/producer';
+import { queueEligible } from '../queue/eligibility';
 import { loadMonitorAlertDependencies, monitorAlertPolicy, monitorParentSuppressesAlerts, settleMonitorReading, settledMonitorStatus } from '../monitor/alerts';
 import { multiProbeOptions, runConsensusRound } from '../monitor/consensus';
 import { purgePublicCacheTags } from '../public/cache';
@@ -300,7 +301,7 @@ export async function runClaimedTick(env: Env, now: number, tickOwner: string, e
   let hadCheckError = false;
   if(!options.batch&&!options.deferNotifications)await retryPending(env, now, externalBudget, 10);
   await ensureOwned();
-  const monitors = (await loadMonitors(env)).filter(m=>(options.ids?options.ids.has(m.id):options.passiveOnly?!isQueueMonitor(m):true)&&(!options.batch||isQueueMonitor(m)));
+  const monitors = (await loadMonitors(env)).filter(m=>(options.ids?options.ids.has(m.id):options.passiveOnly?!queueEligible(m):true)&&(!options.batch||queueEligible(m)));
   if (!options.batch) { await scheduleLatencyJobs(env, now); await checkHostAlerts(env, now); }
   if (monitors.length === 0) return;
   const needsProbeAgents = !options.batch && monitors.some(m => m.active && isActiveProbeType(m.type) && monitorProbeSources(m).some(source => source.type === 'agent'));
@@ -463,9 +464,9 @@ export async function runClaimedTick(env: Env, now: number, tickOwner: string, e
         ? checkPush(pushHeartbeats.get(m.id), m.interval_sec, now)
         : runCheck(m, externalBudget),
       monitorProbeSource(m).type === 'agent' ? Promise.resolve(agentProbeResults.get(m.id)!.addons) : runAddons(m, externalBudget, live[m.id]?.ssl).catch((error: unknown) => {
+        if (error instanceof ExternalBudgetExceeded) throw error;
         hadCheckError = true;
-        console.error(JSON.stringify({ monitor: m.id, event: 'addon_check_failed', err: String(error) }));
-        return {};
+        return failedAddons(m, error);
       }),
     ]);
     return { primary, addons };
@@ -702,7 +703,18 @@ export async function runClaimedTick(env: Env, now: number, tickOwner: string, e
   );
 }
 
-export function isQueueMonitor(monitor:Monitor):boolean{return !multiProbeOptions(monitor)&&(monitor.type==='http'||monitor.type==='http_chain'||monitor.type==='tcp')&&monitorProbeSource(monitor).type==='worker';}
+function failedAddons(monitor: Monitor, error: unknown): Awaited<ReturnType<typeof runAddons>> {
+  if (error instanceof ExternalBudgetExceeded) throw error;
+  console.error(JSON.stringify({ monitor: monitor.id, event: 'addon_check_failed', err: String(error) }));
+  const msg = `add-on check failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 512);
+  const reading: AddonReading = { st: WARN, days: null, msg, ts: Math.floor(Date.now() / 1000) };
+  if (!monitor.check_ssl && !monitor.check_domain && !monitor.check_dns) throw error;
+  return {
+    ...(monitor.check_ssl ? { ssl: { ...reading } } : {}),
+    ...(monitor.check_domain ? { domain: { ...reading } } : {}),
+    ...(monitor.check_dns ? { dns: { st: WARN, msg, ts: reading.ts } } : {}),
+  };
+}
 
 export type MonitorCheckOutcome =
   | {
@@ -753,10 +765,7 @@ async function runMonitorCheckSnapshot(env: Env, monitor: Monitor): Promise<Moni
     /** Primary and add-ons share one settings snapshot; keep add-on failure isolated. / 主检查与附加检查共用设置快照；附加失败单独处理。 */
     [primary, addons] = await Promise.all([
       runCheck(monitor, budget),
-      runAddons(monitor, budget, previousSsl).catch((error: unknown) => {
-        console.error(JSON.stringify({ monitor: monitor.id, event: 'addon_check_failed', err: String(error) }));
-        return {};
-      }),
+      runAddons(monitor, budget, previousSsl).catch((error: unknown) => failedAddons(monitor, error)),
     ]);
   } catch (error) {
     /**

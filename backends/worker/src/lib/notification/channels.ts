@@ -129,12 +129,7 @@ function parseConfig(json: string): Record<string, string> {
   }
 }
 
-/**
- * Create a channel; omitting `group_ids` stores no scope rows, which means
- * every monitor. Scope rows are a second statement, so a failure between them
- * leaves a channel that receives more than asked — the safe direction.
- * 创建渠道；省略 `group_ids` 表示全部监控，范围写入失败只会多收不会少收。
- */
+/** Channel settings and scope become visible together. / 渠道配置与投递范围原子生效。 */
 export async function createChannel(
   env: Env,
   input: {
@@ -152,7 +147,7 @@ export async function createChannel(
   const db = getDB(env);
   const scopeDefaults = { event_kinds: input.event_kinds ?? ['monitor_state', 'ai_state', 'agent_resource'], source_types: input.source_types ?? ['local'] };
   const columns = ['id', 'name', 'type', 'config_json', 'active', 'created_at', 'updated_at', 'event_kinds', 'source_types'];
-  await db.execute(`INSERT INTO notifications (${columns.join(',')}) VALUES (${columns.map((_, index) => placeholderFor(db.type, index + 1)).join(',')})`, [
+  await db.commit([{ sql: `INSERT INTO notifications (${columns.join(',')}) VALUES (${columns.map((_, index) => placeholderFor(db.type, index + 1)).join(',')})`, params: [
     id,
     input.name,
     input.type,
@@ -161,9 +156,7 @@ export async function createChannel(
     now,
     now,
     ...Object.values(scopeDefaults).map(value => JSON.stringify(value)),
-  ]);
-
-  if (input.group_ids !== undefined) await setChannelGroups(env, id, input.group_ids);
+  ] }, ...channelGroupWrites(db.type, id, input.group_ids)]);
   return id;
 }
 
@@ -226,51 +219,24 @@ export async function updateChannel(
   const idPlaceholder = placeholderFor(db.type, position);
   values.push(id);
 
-  const r = await db.execute(
-    notificationSQL[db.type].updateById(sets.join(', '), idPlaceholder),
-    values,
-  );
-  if (r.rowsAffected === 0) return false;
-
-  // After the column update, and only once the row is known to exist: the scope
-  // write would otherwise create rows for a channel id that names nothing.
-  // 在更新列之后且确认记录存在后才写范围，否则可能为不存在的渠道 ID 创建关联行。
-  if (input.group_ids !== undefined) await setChannelGroups(env, id, input.group_ids);
-  return true;
+  const changes = await db.commit([{
+    sql: notificationSQL[db.type].updateById(sets.join(', '), idPlaceholder),
+    params: values,
+  }, ...channelGroupWrites(db.type, id, input.group_ids)]);
+  return changes[0] > 0;
 }
 
-/**
- * Replace a channel's scope wholesale in one batch.
- *
- * Same reasoning as tag replacement: the picker sends the chosen set, merging
- * loses removals, and one transaction prevents a concurrent dispatch from
- * seeing the channel briefly unscoped. Caller validates ids first.
- * 整体替换；同事务避免并发发送读到未限定范围的中间态。
- */
-async function setChannelGroups(env: Env, id: string, groupIds: string[]): Promise<void> {
-  const unique = [...new Set(groupIds)];
-  const db = getDB(env);
-
-  // Atomic on D1 via `batchAll` (one transaction holding every DELETE/INSERT).
-  // On a BEGIN/COMMIT backend the same invariant is expressed with a scope.
-  // D1 通过 `batchAll` 原子提交（一个事务包含全部 DELETE/INSERT）；
-  // BEGIN/COMMIT 后端通过事务作用域保证相同不变量。
-  if (db instanceof D1Adapter) {
-    const statements: { sql: string; params: unknown[] }[] = [
-      { sql: notificationSQL.d1.deleteScopeForChannel, params: [id] },
-    ];
-    for (const groupId of unique) {
-      statements.push({ sql: notificationSQL.d1.insertScope, params: [id, groupId] });
-    }
-    await db.batchAll(statements);
-    return;
-  }
-  await db.transaction(async (tx) => {
-    await tx.execute(notificationSQL[db.type].deleteScopeForChannel, [id]);
-    for (const groupId of unique) {
-      await tx.execute(notificationSQL[db.type].insertScope, [id, groupId]);
-    }
-  });
+function channelGroupWrites(type: 'd1' | 'postgres', id: string, groupIds?: string[]): { sql: string; params: unknown[] }[] {
+  if (groupIds === undefined) return [];
+  const token = (position: number) => placeholderFor(type, position);
+  return [
+    { sql: notificationSQL[type].deleteScopeForChannel, params: [id] },
+    ...[...new Set(groupIds)].map(groupId => ({
+      sql: `INSERT INTO notification_groups (notification_id, group_id)
+        SELECT ${token(1)}, ${token(2)} WHERE EXISTS (SELECT 1 FROM notifications WHERE id=${token(3)})`,
+      params: [id, groupId, id],
+    })),
+  ];
 }
 
 /**

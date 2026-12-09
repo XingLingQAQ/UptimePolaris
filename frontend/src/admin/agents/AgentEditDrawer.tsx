@@ -68,6 +68,8 @@ export function AgentEditDrawer({ agent, onClose, onUpdated }: {
   const [billingPublic, setBillingPublic] = useState(Boolean(agent.billing_public));
 
   // Monthly traffic quota state / 月流量配额状态
+  const [savedQuotaBytes, setSavedQuotaBytes] = useState<number | null>(agent.traffic_quota_bytes ?? null);
+  const [quotaDirty, setQuotaDirty] = useState(false);
   const [quotaValue, setQuotaValue] = useState(initialQuota.value);
   const [quotaUnit, setQuotaUnit] = useState<'GB' | 'TB'>(initialQuota.unit);
   const [quotaMode, setQuotaMode] = useState<TrafficQuotaMode>(agent.traffic_quota_mode ?? 'both');
@@ -87,7 +89,7 @@ export function AgentEditDrawer({ agent, onClose, onUpdated }: {
       billing_auto_renew: billingAutoRenew,
       billing_alert_days: parsedAlertDays !== null && Number.isFinite(parsedAlertDays) ? parsedAlertDays : null,
       billing_public: billingPublic,
-      traffic_quota_bytes: quotaFormToBytes(quotaValue, quotaUnit),
+      traffic_quota_bytes: quotaDirty ? quotaFormToBytes(quotaValue, quotaUnit) : savedQuotaBytes,
       traffic_quota_mode: quotaMode,
       traffic_reset_day: parsedResetDay,
       traffic_alert_percent: parsedAlertPct !== null && Number.isFinite(parsedAlertPct) ? parsedAlertPct : null,
@@ -225,7 +227,11 @@ export function AgentEditDrawer({ agent, onClose, onUpdated }: {
       else if (writes[index].field === 'probeEnabled') baseline.probeEnabled = next.probeEnabled;
       else if (writes[index].field === 'taxonomy') setSavedTaxonomy({ groupId, tagIds: [...tagIds].sort() });
       else if (writes[index].field === 'visibility') setSavedPublic(isPublic);
-      else if (writes[index].field === 'meta') setSavedMeta(JSON.stringify(currentMetaPayload));
+      else if (writes[index].field === 'meta') {
+        setSavedQuotaBytes(currentMetaPayload.traffic_quota_bytes);
+        setQuotaDirty(false);
+        setSavedMeta(JSON.stringify(currentMetaPayload));
+      }
       else {
         const revision = (result.value as { revision: string }).revision;
         setConfigEdit({ draft: configuration, baseline: configuration, revision });
@@ -516,7 +522,10 @@ export function AgentEditDrawer({ agent, onClose, onUpdated }: {
                 label={t('trafficQuota')}
                 placeholder={t('trafficQuotaUnlimited')}
                 value={quotaValue}
-                onValueChange={setQuotaValue}
+                onValueChange={(value) => {
+                  setQuotaDirty(true);
+                  setQuotaValue(value);
+                }}
                 isDisabled={busy}
                 endContent={
                   <div
@@ -530,7 +539,10 @@ export function AgentEditDrawer({ agent, onClose, onUpdated }: {
                         type="button"
                         disabled={busy}
                         aria-pressed={quotaUnit === unit}
-                        onClick={() => setQuotaUnit(unit)}
+                        onClick={() => {
+                          setQuotaDirty(true);
+                          setQuotaUnit(unit);
+                        }}
                         className={
                           quotaUnit === unit
                             ? 'rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold bg-[var(--polaris-card)] text-[var(--polaris-ink)] shadow-xs'

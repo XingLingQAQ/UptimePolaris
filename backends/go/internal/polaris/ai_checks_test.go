@@ -186,38 +186,25 @@ func TestAIProbeChecks(t *testing.T) {
 	}
 }
 
-func TestAIPricingMigration(t *testing.T) {
+func TestOpenStorePreservesAIModelWithoutLegacyRewrite(t *testing.T) {
 	s := newTestServer(t)
 	ctx := context.Background()
-	model := Object{"id": "migration-model", "channelId": "retained-channel", "name": "Retained", "modelId": "retained", "revision": "model-v1", "checkRevision": "check-v1", "request": defaultAIRequest()}
-	if err := s.app.store.put(ctx, "ai_model", "migration-model", model); err != nil {
-		t.Fatal(err)
+	model := Object{
+		"id":                    "retained-model",
+		"channelId":             "retained-channel",
+		"name":                  "Retained",
+		"modelId":               "retained",
+		"revision":              "model-v1",
+		"checkRevision":         "check-v1",
+		"inputPricePerMillion":  1.25,
+		"outputPricePerMillion": 4.5,
+		"request":               Object{"prompt": "OK", "expectedText": "", "maxOutputTokens": 32, "stream": true, "checkType": "chat"},
 	}
-	if err := s.app.store.upgradeAIPricing(ctx); err != nil {
-		t.Fatal(err)
-	}
-	row, err := s.app.store.get(ctx, "ai_model", "migration-model")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"inputPricePerMillion", "outputPricePerMillion"} {
-		if value, present := row[key]; !present || value != nil {
-			t.Fatal(row)
-		}
-	}
-	delete(row, "inputPricePerMillion")
-	delete(row, "outputPricePerMillion")
-	if encode(row) != encode(model) {
-		t.Fatal("migration changed existing config", row)
-	}
-	model["inputPricePerMillion"] = 1.25
-	model["outputPricePerMillion"] = 4.5
-	model["request"] = Object{"prompt": "OK", "expectedText": "", "maxOutputTokens": 32, "stream": true, "checkType": "chat"}
-	if err := s.app.store.put(ctx, "ai_model", "migration-model", model); err != nil {
+	if err := s.app.store.put(ctx, "ai_model", "retained-model", model); err != nil {
 		t.Fatal(err)
 	}
 	second := openTestServer(t, s.config)
-	row, err = second.app.store.get(ctx, "ai_model", "migration-model")
+	row, err := second.app.store.get(ctx, "ai_model", "retained-model")
 	if err != nil || encode(row) != encode(model) {
 		t.Fatal("restart changed AI config", row, err)
 	}

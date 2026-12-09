@@ -15,7 +15,7 @@ import { subscriptionTransport } from '../subscriptions/config';
 import { AiStore, aiStorageError } from '../ai/store';
 import { retryPending } from '../notification/dispatch';
 import { invalidateQueueCache, loadQueue, queueWrite } from './control';
-import { queueEligible } from './producer';
+import { queueEligible } from './eligibility';
 import { parseQueueMessage, sameQueueTask } from './messages';
 
 export async function consumeCheckQueue(batch: MessageBatch<unknown>, env: Env, ctx: ExecutionContext): Promise<void> {

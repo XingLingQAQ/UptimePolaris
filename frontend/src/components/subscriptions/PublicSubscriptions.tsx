@@ -19,17 +19,8 @@ import type { PublicSubscriptionItem, SubscriptionCategory } from '../../../../s
 import { ObservationRail, stateTone, toneCounts, ToneMix } from './observation';
 import { SubscriptionGlyph } from './SubscriptionGlyph';
 
-/**
- * Defensive guard: filter out any paused/disabled subscription item or source
- * that may linger in edge/browser cache so visitors never see paused subscriptions.
- */
 export function isActivePublicSubscription(item: PublicSubscriptionItem): boolean {
-  const rec = item as unknown as Record<string, unknown>;
-  if (rec.paused === true || rec.enabled === false || rec.active === false || rec.active === 0) return false;
-  if (rec.status === 'paused' || rec.status === 'disabled') return false;
-  const src = rec.source as Record<string, unknown> | undefined;
-  if (src && (src.paused === true || src.enabled === false || src.active === false || src.active === 0)) return false;
-  return true;
+  return item.freshness !== 'paused';
 }
 
 export function usePublicSubscriptions(category: SubscriptionCategory, enabled: boolean) {
@@ -41,7 +32,7 @@ export function usePublicSubscriptions(category: SubscriptionCategory, enabled: 
     return items;
   }, { refreshInterval: 60000, shouldRetryOnError: false });
   const hidden = resource.error instanceof ApiError && [401, 403, 404].includes(resource.error.status);
-  return { ...resource, items: !enabled || hidden ? [] : (resource.data ?? []).filter(isActivePublicSubscription), hidden };
+  return { ...resource, items: !enabled || hidden ? [] : (resource.data ?? []), hidden };
 }
 
 export function subscriptionBucket(item: PublicSubscriptionItem): MonitorStatusKey {
@@ -49,7 +40,7 @@ export function subscriptionBucket(item: PublicSubscriptionItem): MonitorStatusK
 }
 
 export function filterSubscriptions(items: PublicSubscriptionItem[], search: string, filter: MonitorFilterStatus) {
-  return items.filter(item => isActivePublicSubscription(item) && `${item.name} ${item.source.name} ${item.modelId || ''} ${item.group || ''}`.toLowerCase().includes(search.toLowerCase()) && (filter === 'all' || subscriptionBucket(item) === filter));
+  return items.filter(item => `${item.name} ${item.source.name} ${item.modelId || ''} ${item.group || ''}`.toLowerCase().includes(search.toLowerCase()) && (filter === 'all' || subscriptionBucket(item) === filter));
 }
 
 /** The state a visitor should read: the status only while the data is current. / 访客应看到的状态：数据有效时显示来源状态，否则显示数据状态。 */
@@ -72,8 +63,7 @@ function foldedSources(): string[] {
   } catch { return []; }
 }
 
-export function PublicSubscriptions({ items: rawItems, category, error, loading, retry, view }: { items: PublicSubscriptionItem[]; category: SubscriptionCategory; error: boolean; loading: boolean; retry: () => void; view: 'grid' | 'list' }) {
-  const items = rawItems.filter(isActivePublicSubscription);
+export function PublicSubscriptions({ items, category, error, loading, retry, view }: { items: PublicSubscriptionItem[]; category: SubscriptionCategory; error: boolean; loading: boolean; retry: () => void; view: 'grid' | 'list' }) {
   const t = useTranslations('subscriptions');
   const presentation = usePresentationView();
   const titleId = useId();

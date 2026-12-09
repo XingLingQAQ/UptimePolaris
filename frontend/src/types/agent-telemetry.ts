@@ -102,12 +102,14 @@ export function latencyTargetSignature(item: { protocol: LatencyProtocol; host: 
 }
 
 export function parseLatencyPresetsResponse(raw: unknown): AgentLatencyPreset[] {
-  if (Array.isArray(raw)) return raw as AgentLatencyPreset[];
-  if (!raw || typeof raw !== 'object') return [];
-  const obj = raw as Record<string, unknown>;
-  if (Array.isArray(obj.presets)) return obj.presets as AgentLatencyPreset[];
-  if (Array.isArray(obj.data)) return obj.data as AgentLatencyPreset[];
-  return [];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Invalid agent latency presets response');
+  }
+  const presets = (raw as { presets?: unknown }).presets;
+  if (!Array.isArray(presets)) {
+    throw new Error('Invalid agent latency presets payload');
+  }
+  return presets as AgentLatencyPreset[];
 }
 
 export interface PublicAgentLatencySeries {
@@ -122,21 +124,25 @@ export interface PublicAgentLatencySeries {
 }
 
 export function parsePublicAgentLatencyResponse(raw: unknown): PublicAgentLatencySeries[] {
-  if (Array.isArray(raw)) return raw as PublicAgentLatencySeries[];
-  if (!raw || typeof raw !== 'object') return [];
-  const obj = raw as Record<string, unknown>;
-  if (Array.isArray(obj.targets)) return obj.targets as PublicAgentLatencySeries[];
-  if (Array.isArray(obj.data)) return obj.data as PublicAgentLatencySeries[];
-  return [];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Invalid public agent latency response');
+  }
+  const targets = (raw as { targets?: unknown }).targets;
+  if (!Array.isArray(targets)) {
+    throw new Error('Invalid public agent latency payload');
+  }
+  return targets as PublicAgentLatencySeries[];
 }
 
 export function parseLatencyTargetsResponse(raw: unknown): AgentLatencyTarget[] {
-  if (Array.isArray(raw)) return raw as AgentLatencyTarget[];
-  if (!raw || typeof raw !== 'object') return [];
-  const obj = raw as Record<string, unknown>;
-  if (Array.isArray(obj.targets)) return obj.targets as AgentLatencyTarget[];
-  if (Array.isArray(obj.data)) return obj.data as AgentLatencyTarget[];
-  return [];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Invalid agent latency targets response');
+  }
+  const targets = (raw as { targets?: unknown }).targets;
+  if (!Array.isArray(targets)) {
+    throw new Error('Invalid agent latency targets payload');
+  }
+  return targets as AgentLatencyTarget[];
 }
 
 export function hasPublicBilling(data: AgentTelemetryExtension): boolean {

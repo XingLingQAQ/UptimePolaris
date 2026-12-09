@@ -50,6 +50,8 @@ export function MonitorFilterProvider({ children }: { children: React.ReactNode 
   const isInitialRef = useRef(true);
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
+  const searchParamsRef = useRef(searchParams);
+  searchParamsRef.current = searchParams;
 
   const cancelDebounce = useCallback(() => {
     if (debounceTimerRef.current) {
@@ -64,7 +66,7 @@ export function MonitorFilterProvider({ children }: { children: React.ReactNode 
 
   const updateUrl = useCallback(
     (params: { search?: string; status?: MonitorFilterStatus; group?: boolean }) => {
-      const urlParams = new URLSearchParams(searchParams.toString());
+      const urlParams = new URLSearchParams(searchParamsRef.current.toString());
 
       if (params.search !== undefined) {
         if (params.search) {
@@ -91,10 +93,11 @@ export function MonitorFilterProvider({ children }: { children: React.ReactNode 
       }
 
       const queryString = urlParams.toString();
-      const newUrl = queryString ? `${pathname}?${queryString}` : pathname;
+      const currentPath = pathnameRef.current;
+      const newUrl = queryString ? `${currentPath}?${queryString}` : currentPath;
       void navigate(newUrl, { replace: true });
     },
-    [pathname, navigate, searchParams]
+    [navigate]
   );
 
   const setInputValue = useCallback(

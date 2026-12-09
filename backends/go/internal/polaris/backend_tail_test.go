@@ -71,7 +71,7 @@ func TestDirectProbeDetailsAndVersionedSlot(t *testing.T) {
 				t.Fatal(err)
 			}
 			sample := clone(object(fixture["result"]))
-			sample["monitor_id"], sample["source_version"], sample["scheduled_at"], sample["observed_at"] = m["id"], sourceVersion(m), now/60*60, now
+			sample["monitor_id"], sample["source_version"], sample["scheduled_at"], sample["observed_at"] = m["id"], sourceVersion(m, id), now/60*60, now
 			sample["status"], sample["status_code"], sample["latency_ms"], sample["message"] = 1, 201, 12.5, "probe detail"
 			if kind == "http" {
 				sample["status"] = 0
@@ -114,7 +114,7 @@ func TestDirectProbeDetailsAndVersionedSlot(t *testing.T) {
 			if err = s.app.store.put(ctx, "monitor", str(m, "id"), m); err != nil {
 				t.Fatal(err)
 			}
-			sample["source_version"] = sourceVersion(m)
+			sample["source_version"] = sourceVersion(m, id)
 			result, err = s.app.submitDirectMonitorProbeResults(ctx, agent, Object{"samples": []any{sample}}, now)
 			if err != nil || integer(result, "accepted") != 1 {
 				t.Fatal("new version discarded as duplicate", result, err)

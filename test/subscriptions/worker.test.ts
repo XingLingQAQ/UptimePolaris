@@ -4,6 +4,7 @@ import { api } from '../../backends/worker/src/api';
 import { SubscriptionStore } from '../../backends/worker/src/lib/subscriptions/store';
 import { getDB, withDBScope } from '../../backends/worker/src/lib/db/factory';
 import { bootstrapSchema } from '../../backends/worker/src/lib/db/bootstrap';
+import { parseSubscriptionResponses } from '../../shared/subscription-parser';
 import { JSON_SUBSCRIPTION } from '../../shared/subscription-templates';
 import { loadPresentation, savePresentation } from '../../backends/worker/src/lib/presentation/store';
 import type { Env } from '../../backends/worker/src/types';
@@ -118,6 +119,21 @@ try {
   await store.putDocument('run',expiredRun.id,expiredRun,subscription.id);
   assert.equal((await req('GET',`/api/admin/subscription-runs/${expiredRun.id}`)).value.run.state,'obsolete');
   const before = await store.get(subscription.id);
+  const limitedDescriptor = structuredClone(JSON_SUBSCRIPTION);
+  limitedDescriptor.observations = { ...limitedDescriptor.observations, path: '$.observations', lookupBy: 'item.id' };
+  const incomplete = parseSubscriptionResponses(limitedDescriptor, {
+    status: { services: [{ id: 'api', name: 'API', status: 'up' }], observations: { api: Array(10001).fill({ status: 'up' }) } },
+  }, createdAt);
+  assert.equal(incomplete.complete, false);
+  assert.equal(incomplete.issues[0].code, 'subscription_limit_exceeded');
+  const originalItem = (await store.items(subscription.id))[0];
+  await store.putDocument('normalized', 'incomplete-catalog', incomplete, subscription.id, createdAt + 600);
+  await store.putDocument('checkpoint', subscription.id, { version: before.syncRevision, payloadId: 'incomplete-catalog', offset: 0, fetchedAt: createdAt, failures: [], requests: 1 }, subscription.id, createdAt + 600);
+  const partial = await runSubscription(env, subscription.id, true, { validateUrl: async () => {}, fetch: async () => { throw new Error('must resume incomplete catalog'); } });
+  assert.equal(partial.state, 'partial');
+  assert.equal(partial.error, 'subscription_limit_exceeded');
+  assert.deepEqual(await store.item(originalItem.id), originalItem, 'incomplete catalogs cannot mark omitted items removed');
+  await runSubscription(env, subscription.id, true);
   await assert.rejects(store.update({ ...before, revision: 'wrong' }, { ...before, name: 'bad' }, [store.documentWrite('test', 'must-not-exist', {})]), { code: 'revision_conflict' });
   assert.equal(await store.document('test', 'must-not-exist'), null);
   const deferred = await runSubscription(env, subscription.id, true, { validateUrl: async () => {}, reserve: () => { throw new SubscriptionError('subscription_budget_deferred', 503); }, fetch: globalThis.fetch });

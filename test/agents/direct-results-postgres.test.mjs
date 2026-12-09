@@ -6,6 +6,7 @@ import { latestAgentProbeObservation } from '../../backends/worker/src/lib/agent
 import { latencyTargetVersion } from '../../shared/agent-latency.ts';
 import { latencyTarget } from '../../backends/worker/src/lib/agent/latency.ts';
 import { eventsSQL } from '../../backends/worker/src/lib/db/sql/events.ts';
+import { PostgresAdapter } from '../../backends/worker/src/lib/db/postgres.ts';
 
 export async function testPostgresDirectResults(url) {
   await withDBScope({ DATABASE_TYPE: 'postgres', DATABASE_URL: url }, async env => {
@@ -55,6 +56,65 @@ export async function testPostgresDirectResults(url) {
       probe.source_version = (await agentMonitorConfig(env, agent, caps)).monitor_targets.find(target => target.monitor_id === monitorId).source_version;
       assert.equal((await submitDirectMonitorProbeResults(env, agent, { samples: [probe] }, now)).accepted, 1);
       assert.equal((await submitDirectMonitorProbeResults(env, agent, { samples: [probe] }, now)).duplicate, 1);
+
+      const transaction = db.transaction.bind(db);
+      const peer = new PostgresAdapter(url);
+      const probeCount = async () => Number((await db.queryOne('SELECT COUNT(*) n FROM monitor_probe_samples WHERE monitor_id=$1', [monitorId])).n);
+      const baseline = await probeCount();
+      try {
+        const currentMonitor = await db.queryOne('SELECT * FROM monitors WHERE id=$1', [monitorId]);
+        const races = [
+          { sql: 'UPDATE agents SET token=$1 WHERE id=$2', values: ['rotated', id], restore: [id, id], status: 401 },
+          { sql: 'UPDATE agents SET active=$1 WHERE id=$2', values: [0, id], restore: [1, id], status: 403 },
+          { sql: 'UPDATE agents SET options_json=$1 WHERE id=$2', values: ['{"probe_enabled":false}', id], restore: [agent.options_json, id], status: 403 },
+          { sql: 'UPDATE machine_live SET probe_capabilities=$1 WHERE agent_id=$2', values: ['["probe_http"]', id], restore: [JSON.stringify(caps), id], status: 403 },
+          { sql: 'UPDATE monitors SET active=$1 WHERE id=$2', values: [0, monitorId], restore: [1, monitorId], status: 403 },
+          { sql: 'UPDATE monitors SET target=$1 WHERE id=$2', values: ['https://changed.example', monitorId], restore: [currentMonitor.target, monitorId], status: 409 },
+          { sql: 'UPDATE monitors SET keyword=$1 WHERE id=$2', values: ['new assertion', monitorId], restore: [currentMonitor.keyword, monitorId], status: 409 },
+        ];
+        for (const race of races) {
+          db.transaction = async fn => {
+            await peer.execute(race.sql, race.values);
+            return transaction(fn);
+          };
+          await assert.rejects(submitDirectMonitorProbeResults(env, agent, { samples: [probe, { ...probe, scheduled_at: probe.scheduled_at - 60 }] }, now), error => error.status === race.status);
+          assert.equal(await probeCount(), baseline);
+          await peer.execute(race.sql, race.restore);
+        }
+        let fenced = false;
+        db.transaction = fn => transaction(async tx => {
+          const execute = tx.execute.bind(tx);
+          tx.execute = async (sql, params) => {
+            if (sql.startsWith('INSERT INTO monitor_probe_samples') && !fenced) {
+              for (const [table, key, value] of [['agents', 'id', id], ['machine_live', 'agent_id', id], ['monitors', 'id', monitorId]]) {
+                await assert.rejects(peer.query(`SELECT * FROM ${table} WHERE ${key}=$1 FOR UPDATE NOWAIT`, [value]), error => error.code === '55P03', table + ' must stay locked until samples commit');
+              }
+              fenced = true;
+            }
+            return execute(sql, params);
+          };
+          return fn(tx);
+        });
+        assert.equal((await submitDirectMonitorProbeResults(env, agent, { samples: [{ ...probe, scheduled_at: probe.scheduled_at - 60 }] }, now)).accepted, 1);
+        assert.equal(fenced, true);
+        for (const [table, key, value] of [['agents', 'id', id], ['machine_live', 'agent_id', id], ['monitors', 'id', monitorId]]) {
+          assert.equal((await peer.query(`SELECT * FROM ${table} WHERE ${key}=$1 FOR UPDATE NOWAIT`, [value])).length, 1);
+        }
+        db.transaction = fn => transaction(async tx => {
+          const execute = tx.execute.bind(tx);
+          let inserts = 0;
+          tx.execute = (sql, params) => sql.startsWith('INSERT INTO monitor_probe_samples') && ++inserts === 2
+            ? execute('SELECT 1/0') : execute(sql, params);
+          return fn(tx);
+        });
+        const older = { ...probe, scheduled_at: probe.scheduled_at - 120, observed_at: now - 60,
+          addons: { ssl: { ...probe.addons.ssl, observed_at: now - 60 } } };
+        await assert.rejects(submitDirectMonitorProbeResults(env, agent, { samples: [older, older] }, now), /division by zero/);
+        assert.equal(await probeCount(), baseline + 1, 'a later write failure must roll back earlier samples');
+      } finally {
+        db.transaction = transaction;
+        await peer.close();
+      }
 
       const sql = eventsSQL.postgres, payload = JSON.stringify({ event: { monitorName: id, at: now } });
       await db.execute(sql.insertPending, [id, id, id, payload, now]);

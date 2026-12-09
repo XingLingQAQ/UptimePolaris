@@ -158,13 +158,13 @@ func directMonitorTargetsVersion(targets []Object) string {
 	return fmt.Sprintf("%x", digest[:8])
 }
 
-func directMonitorTarget(m Object) Object {
+func directMonitorTarget(m Object, agentID string) Object {
 	o := options(m)
 	delete(o, "check_source")
 	delete(o, "check_sources")
 	delete(o, "check_consensus")
 	target := project(m, []string{"type", "target", "method", "expected_status", "keyword", "interval_sec", "timeout_ms", "warn_days"})
-	target["monitor_id"], target["source_version"], target["options"] = m["id"], sourceVersion(m), o
+	target["monitor_id"], target["source_version"], target["options"] = m["id"], sourceVersion(m, agentID), o
 	for _, key := range []string{"check_ssl", "check_domain", "check_dns"} {
 		target[key] = boolInt(boolean(m[key]))
 	}
@@ -184,7 +184,7 @@ func (a *App) agentMonitorConfig(ctx context.Context, agent Object, capabilities
 		}
 		for _, m := range monitors {
 			if directMonitorAssigned(m, str(agent, "id"), capabilities) {
-				targets = append(targets, directMonitorTarget(m))
+				targets = append(targets, directMonitorTarget(m, str(agent, "id")))
 			}
 		}
 	}
@@ -258,24 +258,28 @@ func (a *App) submitDirectMonitorProbeResults(ctx context.Context, agent, input 
 		if !contains(caps, directMonitorProbeCapability) {
 			return failure("monitor_target_forbidden", 403)
 		}
-		targets := map[string]Object{}
+		monitors := map[string]Object{}
 		for _, raw := range array(input["samples"]) {
-			id := str(object(raw), "monitor_id")
-			if targets[id] != nil {
-				continue
-			}
-			m, err := t.getForUpdate("monitor", id)
+			monitors[str(object(raw), "monitor_id")] = nil
+		}
+		ids := make([]string, 0, len(monitors))
+		for id := range monitors {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			monitors[id], err = t.getForUpdate("monitor", id)
 			if err != nil {
 				return err
 			}
-			if !directMonitorAssigned(m, str(agent, "id"), caps) {
-				return failure("monitor_target_forbidden", 403)
-			}
-			targets[id] = directMonitorTarget(m)
 		}
 		for _, raw := range array(input["samples"]) {
 			sample := object(raw)
-			target := targets[str(sample, "monitor_id")]
+			m := monitors[str(sample, "monitor_id")]
+			if !directMonitorAssigned(m, str(agent, "id"), caps) {
+				return failure("monitor_target_forbidden", 403)
+			}
+			target := directMonitorTarget(m, str(agent, "id"))
 			if sample["source_version"] != target["source_version"] {
 				return failure("monitor_target_stale", 409)
 			}
@@ -330,7 +334,7 @@ func directMonitorSamplesQuery(s *Store) string {
 
 func (a *App) directMonitorSamples(ctx context.Context, m Object, agentID string, now int64) ([]Object, error) {
 	prefix := str(m, "id") + ":" + agentID
-	rows, err := a.store.selectDocuments(ctx, directMonitorSamplesQuery(a.store), prefix+":", prefix+";", sourceVersion(m), now-86400)
+	rows, err := a.store.selectDocuments(ctx, directMonitorSamplesQuery(a.store), prefix+":", prefix+";", sourceVersion(m, agentID), now-86400)
 	if err != nil {
 		return nil, err
 	}

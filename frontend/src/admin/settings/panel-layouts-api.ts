@@ -1,56 +1,31 @@
 import { requestJson } from '@/api/client';
-import { ApiError } from '@/api/errors';
 import { normalizePageLayout, type LayoutTargetKey, type PageLayoutConfig } from '@/lib/page-layout';
 import useSWR, { mutate } from 'swr';
 
 export const PANEL_LAYOUTS_KEY = '/api/admin/panel-layouts';
-const LOCAL_CACHE_KEY = 'polaris:admin:panel-layouts:v1';
 
 export interface PanelLayoutsResponse {
   layouts: Record<string, PageLayoutConfig>;
 }
 
-function readLocalCache(): Record<string, PageLayoutConfig> {
-  if (typeof window === 'undefined') return {};
-  try {
-    const raw = window.localStorage.getItem(LOCAL_CACHE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    return parsed as Record<string, PageLayoutConfig>;
-  } catch {
-    return {};
+function parseLayoutsResponse(data: unknown): Record<string, PageLayoutConfig> {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error('Invalid panel layouts response');
   }
-}
-
-function writeLocalCache(layouts: Record<string, PageLayoutConfig>) {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(LOCAL_CACHE_KEY, JSON.stringify(layouts));
-  } catch {
-    // Ignore storage quota or private mode failures.
+  const layouts = (data as { layouts?: unknown }).layouts;
+  if (!layouts || typeof layouts !== 'object' || Array.isArray(layouts)) {
+    throw new Error('Invalid panel layouts payload');
   }
+  return layouts as Record<string, PageLayoutConfig>;
 }
 
 export async function readPanelLayouts(): Promise<PanelLayoutsResponse> {
-  try {
-    const data = await requestJson<PanelLayoutsResponse>(PANEL_LAYOUTS_KEY);
-    const layouts = data && typeof data.layouts === 'object' && data.layouts ? data.layouts : {};
-    writeLocalCache(layouts);
-    return { layouts };
-  } catch (error) {
-    // Fallback gracefully to localStorage cache if backend endpoint is not yet deployed.
-    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
-      return { layouts: readLocalCache() };
-    }
-    throw error;
-  }
+  const data = await requestJson<unknown>(PANEL_LAYOUTS_KEY);
+  return { layouts: parseLayoutsResponse(data) };
 }
 
 export function usePanelLayouts() {
-  const fallbackData = { layouts: readLocalCache() };
   return useSWR<PanelLayoutsResponse>(PANEL_LAYOUTS_KEY, readPanelLayouts, {
-    fallbackData,
     revalidateOnFocus: false,
     shouldRetryOnError: false,
   });
@@ -67,21 +42,11 @@ export async function savePanelLayout(
 ): Promise<PanelLayoutsResponse> {
   const { layouts: latest } = await readPanelLayouts();
   const merged: Record<string, PageLayoutConfig> = { ...latest, [panelKey]: layout };
-  try {
-    const response = await requestJson<PanelLayoutsResponse>(PANEL_LAYOUTS_KEY, {
-      method: 'PUT',
-      body: JSON.stringify({ layouts: merged }),
-    });
-    const nextLayouts = response?.layouts ?? merged;
-    writeLocalCache(nextLayouts);
-    await mutate(PANEL_LAYOUTS_KEY, { layouts: nextLayouts }, false);
-    return { layouts: nextLayouts };
-  } catch (error) {
-    if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
-      writeLocalCache(merged);
-      await mutate(PANEL_LAYOUTS_KEY, { layouts: merged }, false);
-      return { layouts: merged };
-    }
-    throw error;
-  }
+  const response = await requestJson<unknown>(PANEL_LAYOUTS_KEY, {
+    method: 'PUT',
+    body: JSON.stringify({ layouts: merged }),
+  });
+  const nextLayouts = parseLayoutsResponse(response);
+  await mutate(PANEL_LAYOUTS_KEY, { layouts: nextLayouts }, false);
+  return { layouts: nextLayouts };
 }

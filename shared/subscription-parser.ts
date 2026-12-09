@@ -61,6 +61,7 @@ export function parseSubscriptionResponses(descriptor: SubscriptionDescriptor, r
     }
   }
   const counts = new Map<string, number>();
+  let complete = true;
   for (const match of matches) {
     let id: string | null = null;
     try {
@@ -100,10 +101,11 @@ export function parseSubscriptionResponses(descriptor: SubscriptionDescriptor, r
       if (url) { try { const parsed = new URL(url); url = parsed.protocol === 'https:' && !parsed.username && !parsed.password ? parsed.href : null; } catch { url = null; } }
       items.push({ sourceItemId: id, name, group: text(field('group')), url, modelId: text(field('modelId'), 256), provider: text(field('provider')), protocol: text(field('protocol')), mode: observation.mode, observation: recent.at(-1) ?? null, recent, availability, sourceCurrent: !observation.currentWhen || subscriptionFilter(match.value, observation.currentWhen) });
     } catch (error) {
+      complete = false;
       issues.push({ code: error instanceof SubscriptionError ? error.code : 'subscription_mapping_failed', path: descriptor.items.path, itemId: id ?? undefined, requestId: descriptor.items.request });
     }
   }
   const duplicates = new Set([...counts].filter(([, count]) => count > 1).map(([id]) => id));
   for (const id of duplicates) issues.push({ code: 'subscription_item_duplicate', path: descriptor.items.path, itemId: id });
-  return { items: items.filter(item => !duplicates.has(item.sourceItemId)), issues: issues.slice(0, 100), complete: !issues.some(issue => ['subscription_item_id_invalid', 'subscription_item_name_invalid', 'subscription_item_duplicate', 'subscription_mapping_failed', 'subscription_join_ambiguous'].includes(issue.code)) };
+  return { items: items.filter(item => !duplicates.has(item.sourceItemId)), issues: issues.slice(0, 100), complete: complete && duplicates.size === 0 };
 }

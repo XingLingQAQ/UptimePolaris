@@ -10,39 +10,6 @@ import (
 
 func (a *App) logHostError(phase string, err error) { log.Printf("host_monitor %s: %v", phase, err) }
 
-func (s *Store) upgradeHostMonitor(ctx context.Context) error {
-	return s.mutateDomain(ctx, domainInventory, func(t *transaction) error {
-		agents, err := t.list("agent")
-		if err != nil {
-			return err
-		}
-		for _, agent := range agents {
-			changed := false
-			for key, value := range hostDefaults {
-				if _, ok := agent[key]; !ok {
-					agent[key] = value
-					changed = true
-				}
-			}
-			live, err := t.get("machine", str(agent, "id"))
-			if err != nil {
-				return err
-			}
-			for key, value := range hostDualStack(live) {
-				if _, ok := agent[key]; !ok {
-					agent[key] = value
-					changed = true
-				}
-			}
-			if changed {
-				if err = t.put("agent", str(agent, "id"), agent); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	})
-}
 func (a *App) hostView(ctx context.Context, agent, live Object, public bool) (Object, error) {
 	config := hostConfig(agent)
 	state, err := a.store.get(ctx, "agent_traffic", str(agent, "id"))

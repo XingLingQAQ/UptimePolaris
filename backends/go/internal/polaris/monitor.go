@@ -889,7 +889,7 @@ func (a *App) persistCheck(ctx context.Context, m Object, primary CheckResult, a
 		if _, e := decodeMonitorOptions(current); e != nil {
 			return e
 		}
-		if sourceVersion(current) != sourceVersion(m) {
+		if sourceVersion(current, "") != sourceVersion(m, "") {
 			return failure("monitor_changed", 409)
 		}
 		previous, e := t.get("live", id)
@@ -1178,7 +1178,10 @@ func (a *App) passiveCheck(ctx context.Context, m Object) error {
 				result.Status = 1
 				result.LatencyMs = number(live["cpu_usage"])
 				result.Message = str(live, "message")
-				result = a.evaluateAgentAlerts(ctx, m, live, result)
+				result, e = a.evaluateAgentAlerts(ctx, m, live, result)
+				if e != nil {
+					return e
+				}
 			} else {
 				result.Status = 0
 				result.Message = "agent is offline"

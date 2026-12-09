@@ -38,7 +38,7 @@ import { isMiddlewareType } from '../../../../shared/middleware';
 import { udpPacketOptions } from '../../../../shared/udp-probe';
 import { dnsExpectedError } from '../../../../shared/dns-expected';
 import { groupsApi, tagsApi } from '../groups/api';
-import { agentsApi } from '../agents/api';
+import { useFleet } from '../useConsoleData';
 import type { MonitorGroup, Tag } from '../groups/types';
 import { monitorsApi } from './api';
 import { NotificationPolicyControl } from '../notifications/NotificationPolicyControl';
@@ -330,7 +330,7 @@ export function MonitorForm({ monitor, onSaved, onCancel, onVocabChanged, defaul
   }, [form, httpChainDraft, middlewareDraft]);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const probeSources = useSWR('agent-probe-sources', () => monitorsApi.probeSources(), { refreshInterval: 15000, revalidateOnFocus: true });
-  const fleetAgents = useSWR('admin-agents-regions', () => agentsApi.listAgents(), { revalidateOnFocus: false, shouldRetryOnError: false });
+  const fleetAgents = useFleet();
   const agentRegions = useMemo<Record<string, string | null>>(() => {
     const map: Record<string, string | null> = {};
     for (const agent of fleetAgents.data?.agents ?? []) {
@@ -389,6 +389,7 @@ export function MonitorForm({ monitor, onSaved, onCancel, onVocabChanged, defaul
 
   /** Create and select groups/tags inline; group management also lives on /admin/groups. / 在表单内创建并选择分组或标签；分组管理也位于 /admin/groups。 */
   const [vocabError, setVocabError] = useState<string | null>(null);
+  const [vocabLoading, setVocabLoading] = useState(false);
 
   /**
    * Group picker input text, held beside the selection.
@@ -404,16 +405,28 @@ export function MonitorForm({ monitor, onSaved, onCancel, onVocabChanged, defaul
   const fields = useMotionList();
   const [tagQuery, setTagQuery] = useState('');
 
-  /** Re-read both vocabularies, for after an inline create or edit. / 在表单内创建或编辑后重新读取两个词表。 */
-  const reloadVocab = async () => {
-    const [groupList, tagList] = await Promise.all([
-      groupsApi.listGroups().then((r) => r.groups, () => []),
-      tagsApi.listTags().then((r) => r.tags, () => []),
-    ]);
-    setGroups(groupList);
-    setTags(tagList);
-    onVocabChanged?.();
+  const loadVocab = async (notifyParent = false): Promise<boolean> => {
+    setVocabLoading(true);
+    try {
+      const [groupResult, tagResult] = await Promise.all([
+        groupsApi.listGroups(),
+        tagsApi.listTags(),
+      ]);
+      setGroups(groupResult.groups);
+      setTags(tagResult.tags);
+      setVocabError(null);
+      if (notifyParent) onVocabChanged?.();
+      return true;
+    } catch (e) {
+      setVocabError(apiErrorMessage(e));
+      return false;
+    } finally {
+      setVocabLoading(false);
+    }
   };
+
+  /** Re-read both vocabularies, for after an inline create or edit. / 在表单内创建或编辑后重新读取两个词表。 */
+  const reloadVocab = () => loadVocab(true);
 
   /**
    * Create a group from the picker text and select it.
@@ -449,7 +462,12 @@ export function MonitorForm({ monitor, onSaved, onCancel, onVocabChanged, defaul
     try {
       const { id } = await tagsApi.createTag({ name });
       await reloadVocab();
-      patch('tag_ids', [...(form.tag_ids ?? []), id]);
+      setForm((current) => {
+        const currentIds = current.tag_ids ?? [];
+        return currentIds.includes(id)
+          ? current
+          : { ...current, tag_ids: [...currentIds, id] };
+      });
       setTagQuery('');
     } catch (e) {
       setVocabError(apiErrorMessage(e));
@@ -458,26 +476,25 @@ export function MonitorForm({ monitor, onSaved, onCancel, onVocabChanged, defaul
 
   useEffect(() => {
     let cancelled = false;
-    void (async () => {
-      const [groupList, tagList] = await Promise.all([
-        groupsApi.listGroups().then(
-          (r) => r.groups,
-          () => [],
-        ),
-        tagsApi.listTags().then(
-          (r) => r.tags,
-          () => [],
-        ),
-      ]);
-      // Ignore lookup results after the drawer closes. / 抽屉关闭后忽略查询结果。
-      if (cancelled) return;
-      setGroups(groupList);
-      setTags(tagList);
-    })();
+    setVocabLoading(true);
+    void Promise.all([groupsApi.listGroups(), tagsApi.listTags()])
+      .then(([groupResult, tagResult]) => {
+        if (cancelled) return;
+        setGroups(groupResult.groups);
+        setTags(tagResult.tags);
+        setVocabError(null);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        setVocabError(apiErrorMessage(e));
+      })
+      .finally(() => {
+        if (!cancelled) setVocabLoading(false);
+      });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [apiErrorMessage]);
 
   async function reloadProbeSources() {
     await probeSources.mutate();
@@ -1105,9 +1122,12 @@ export function MonitorForm({ monitor, onSaved, onCancel, onVocabChanged, defaul
           </div>
 
           {vocabError ? (
-            <p className="rounded-medium border border-danger/20 bg-danger/10 px-3 py-2 text-tiny text-danger">
-              {vocabError}
-            </p>
+            <div role="alert" className="flex items-center justify-between gap-2 rounded-medium border border-danger/20 bg-danger/10 px-3 py-2 text-tiny text-danger">
+              <span>{vocabError}</span>
+              <Button size="sm" variant="light" color="danger" isLoading={vocabLoading} onPress={() => void loadVocab(false)}>
+                {t('action.retry')}
+              </Button>
+            </div>
           ) : null}
         </div>
 

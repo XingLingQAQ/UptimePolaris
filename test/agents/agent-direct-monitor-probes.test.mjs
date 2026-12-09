@@ -34,6 +34,15 @@ import { getDB } from './backends/worker/src/lib/db/factory';
 import { D1Adapter } from './backends/worker/src/lib/db/d1';
 let now = ${fixture.now - 1}; Date.now = () => now * 1000;
 const sampleQueries = [];
+let beforeCommit;
+const commit = D1Adapter.prototype.commit;
+D1Adapter.prototype.commit = async function(writes) {
+  if (beforeCommit && writes.some(write => write.sql.includes('INSERT INTO monitor_probe_samples'))) {
+    const change = beforeCommit; beforeCommit = undefined;
+    await this.execute(change.sql, change.params);
+  }
+  return commit.call(this, writes);
+};
 for (const method of ['query', 'queryOne']) {
   const original = D1Adapter.prototype[method];
   D1Adapter.prototype[method] = function(sql, params) {
@@ -43,6 +52,7 @@ for (const method of ['query', 'queryOne']) {
 }
 export default { async fetch(request, env, ctx) {
   const url = new URL(request.url);
+  if (url.pathname === '/__before-commit') { beforeCommit = await request.json(); return Response.json({ok:true}); }
   if (url.pathname === '/__clock') { now = Number(url.searchParams.get('now')); invalidateConfig(); invalidateLive(); return Response.json({ok:true}); }
   if (url.pathname === '/__schedule') { await scheduleAgentProbeJobs(env, await getDB(env).query('SELECT * FROM monitors'), now); return Response.json({ok:true}); }
   if (url.pathname === '/__tick') { await runTick(env, now); return Response.json({ok:true}); }
@@ -148,6 +158,24 @@ try {
   assert.equal(await count(), 0);
   await db.prepare('DROP TRIGGER direct_probe_fail').run();
   assert.deepEqual(await request(path, 'POST', { samples: [sample, multiSample, sample] }), { ok: true, accepted: 2, duplicate: 1, rejected: 0 });
+  const races = [
+    { sql: 'UPDATE agents SET token=? WHERE id=?', values: ['rotated', agent.id], restore: [agent.token, agent.id], status: 401, error: 'invalid token' },
+    { sql: 'UPDATE agents SET active=? WHERE id=?', values: [0, agent.id], restore: [1, agent.id], status: 403, error: 'agent_probe_disabled' },
+    { sql: 'UPDATE agents SET options_json=? WHERE id=?', values: ['{"probe_enabled":false}', agent.id], restore: [(await db.prepare('SELECT options_json FROM agents WHERE id=?').bind(agent.id).first()).options_json, agent.id], status: 403, error: 'agent_probe_disabled' },
+    { sql: 'UPDATE machine_live SET probe_capabilities=? WHERE agent_id=?', values: ['["probe_http"]', agent.id], restore: [JSON.stringify(caps), agent.id], status: 403, error: 'monitor_target_forbidden' },
+    { sql: 'UPDATE monitors SET active=? WHERE id=?', values: [0, single.id], restore: [1, single.id], status: 403, error: 'monitor_target_forbidden' },
+    { sql: 'UPDATE monitors SET target=? WHERE id=?', values: ['https://changed.example', single.id], restore: ['https://example.test', single.id], status: 409, error: 'monitor_target_stale' },
+    { sql: 'UPDATE monitors SET options_json=? WHERE id=?', values: [JSON.stringify({ check_source: { type: 'agent', agent_id: second.id } }), single.id], restore: [(await db.prepare('SELECT options_json FROM monitors WHERE id=?').bind(single.id).first()).options_json, single.id], status: 403, error: 'monitor_target_forbidden' },
+  ];
+  for (const race of races) {
+    for (const samples of [[sample], [sample, { ...multiSample, scheduled_at: now - 120 }]]) {
+      const before = await count();
+      await request('/__before-commit', 'POST', { sql: race.sql, params: race.values });
+      assert.equal((await request(path, 'POST', { samples }, race.status)).error, race.error);
+      assert.equal(await count(), before, 'snapshot conflicts must not insert or count duplicates');
+      await db.prepare(race.sql).bind(...race.restore).run();
+    }
+  }
   const duplicate = { ack: true, ignored: false, ok: true, accepted: 0, duplicate: 2, rejected: 0 };
   assert.deepEqual((await request(push, 'POST', frame([sample, multiSample]))).acks, [{ id: 1, ...duplicate }]);
   assert.deepEqual((await send(frame([sample, multiSample]))).result, duplicate);

@@ -378,6 +378,13 @@ func TestAICredentialConcurrentFirstUse(t *testing.T) {
 
 func TestAICredentialRestartAndRecovery(t *testing.T) {
 	s := newTestServer(t)
+	if err := s.app.store.mutate(context.Background(), func(tx *transaction) error {
+		cfg := defaultPresentation()
+		cfg["aiEnabled"] = true
+		return tx.put("config", "presentation", Object{"config": cfg, "revision": uuid()})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	input := Object{"name": "Restart", "baseUrl": "https://provider.example/v1", "protocol": "openai", "apiKey": "fixture-api-key"}
 	code, created := s.request(t, "POST", "/api/admin/ai/channels", input, true)
 	expectStatus(t, code, 201, created)

@@ -26,24 +26,34 @@ function formatKb(bytes: number): string {
  */
 export function SiteIconUpload() {
   const t = useTranslations('admin.settings');
+  const adminT = useTranslations('admin');
   const inputRef = useRef<HTMLInputElement>(null);
   const [icon, setIcon] = useState<SiteIconInfo | null>(null);
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
+
+  const loadIcon = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const next = await siteIconApi.read();
+      if (loadSeqRef.current === seq) setIcon(next);
+    } catch {
+      if (loadSeqRef.current === seq) setError(t('siteIconFailed'));
+    } finally {
+      if (loadSeqRef.current === seq) setLoading(false);
+    }
+  }, [t]);
 
   useEffect(() => {
-    let live = true;
-    void siteIconApi
-      .read()
-      .then((next) => {
-        if (live) setIcon(next);
-      })
-      // A failed read is "not loaded", not "nothing stored". / 读取失败是“未加载”，不是“未存储”。
-      .catch(() => {});
+    void loadIcon();
     return () => {
-      live = false;
+      loadSeqRef.current += 1;
     };
-  }, []);
+  }, [loadIcon]);
 
   const pick = useCallback(() => inputRef.current?.click(), []);
 
@@ -113,16 +123,31 @@ export function SiteIconUpload() {
 
         <div className="flex min-w-0 flex-col gap-1">
           <span className="truncate text-tiny text-default-600">
-            {icon === null
+            {loading
               ? t('siteIconLoading')
-              : uploaded
-                ? t('siteIconUploaded', {
-                    name: uploaded.filename ?? uploaded.contentType,
-                    size: formatKb(uploaded.byteSize),
-                  })
-                : t('siteIconGenerated')}
+              : icon === null
+                ? t('siteIconFailed')
+                : uploaded
+                  ? t('siteIconUploaded', {
+                      name: uploaded.filename ?? uploaded.contentType,
+                      size: formatKb(uploaded.byteSize),
+                    })
+                  : t('siteIconGenerated')}
           </span>
-          {error ? <span className="text-tiny text-danger">{error}</span> : null}
+          {error ? (
+            <div className="flex items-center gap-2">
+              <span className="text-tiny text-danger">{error}</span>
+              {icon === null && !loading ? (
+                <button
+                  type="button"
+                  onClick={() => void loadIcon()}
+                  className="text-tiny font-medium text-primary underline underline-offset-2 hover:opacity-80"
+                >
+                  {adminT('action.retry')}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
         <div className="ml-auto flex shrink-0 items-center gap-1">

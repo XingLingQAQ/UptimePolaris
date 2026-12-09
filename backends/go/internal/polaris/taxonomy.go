@@ -270,26 +270,43 @@ func removeTaxonomy(t *transaction, kind, id string) error {
 }
 
 func (a *App) managedGroups(ctx context.Context) ([]Object, error) {
-	monitor, e := a.store.list(ctx, "group")
+	state, err := a.presentation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return managedGroups(func(kind string) ([]Object, error) { return a.store.list(ctx, kind) }, state)
+}
+
+func (t *transaction) managedGroups() ([]Object, error) {
+	state, err := t.get("config", "presentation")
+	if err != nil {
+		return nil, err
+	}
+	if state == nil {
+		state = Object{"config": defaultPresentation(), "revision": "initial"}
+	} else if !validatePresentation(object(state["config"])) || str(state, "revision") == "" {
+		return nil, failure("invalid_presentation", 503)
+	}
+	return managedGroups(t.list, state)
+}
+
+func managedGroups(list func(string) ([]Object, error), state Object) ([]Object, error) {
+	monitor, e := list("group")
 	if e != nil {
 		return nil, e
 	}
 	agents := []Object{}
-	state, e := a.presentation(ctx)
-	if e != nil {
-		return nil, e
-	}
 	if boolean(object(state["config"])["agentEnabled"]) {
-		agents, e = a.store.list(ctx, "agent_group")
+		agents, e = list("agent_group")
 		if e != nil {
 			return nil, e
 		}
 	}
-	monitors, e := a.store.list(ctx, "monitor")
+	monitors, e := list("monitor")
 	if e != nil {
 		return nil, e
 	}
-	machines, e := a.store.list(ctx, "agent")
+	machines, e := list("agent")
 	if e != nil {
 		return nil, e
 	}
@@ -333,21 +350,9 @@ func (a *App) managedGroups(ctx context.Context) ([]Object, error) {
 	return out, nil
 }
 func (a *App) managedGroupWrite(w http.ResponseWriter, r *http.Request) error {
-	groups, e := a.managedGroups(r.Context())
-	if e != nil {
-		return e
-	}
 	key := r.PathValue("key")
-	var current Object
-	for _, group := range groups {
-		if str(group, "key") == key {
-			current = group
-		}
-	}
-	if key != "" && current == nil {
-		return failure("not_found", 404)
-	}
 	var input Object
+	var e error
 	if r.Method != "DELETE" {
 		input, e = body(r)
 		if e != nil {
@@ -359,21 +364,6 @@ func (a *App) managedGroupWrite(w http.ResponseWriter, r *http.Request) error {
 			return failure("invalid_request", 400)
 		}
 		input["name"] = name
-		state, e := a.presentation(r.Context())
-		if e != nil {
-			return e
-		}
-		if kind != "monitor" && !boolean(object(state["config"])["agentEnabled"]) {
-			return failure("agent_page_disabled", 409)
-		}
-		for _, g := range groups {
-			if str(g, "name") == name && str(g, "key") != key {
-				return failure("name_exists", 409)
-			}
-		}
-		if current != nil && (kind == "agent" && integer(current, "monitorCount") > 0 || kind == "monitor" && integer(current, "agentCount") > 0) && !boolean(input["confirm_membership_reset"]) {
-			return failure("group_members_reset_required", 409)
-		}
 	}
 	scope := r.URL.Query().Get("scope")
 	if scope == "" {
@@ -384,6 +374,37 @@ func (a *App) managedGroupWrite(w http.ResponseWriter, r *http.Request) error {
 	}
 	resultKey := ""
 	e = a.store.mutateDomain(r.Context(), domainInventory, func(t *transaction) error {
+		groups, e := t.managedGroups()
+		if e != nil {
+			return e
+		}
+		var current Object
+		for _, group := range groups {
+			if str(group, "key") == key {
+				current = group
+			}
+		}
+		if key != "" && current == nil {
+			return failure("not_found", 404)
+		}
+		if r.Method != "DELETE" {
+			kind := str(input, "type")
+			state, e := t.get("config", "presentation")
+			if e != nil {
+				return e
+			}
+			if kind != "monitor" && !boolean(object(state["config"])["agentEnabled"]) {
+				return failure("agent_page_disabled", 409)
+			}
+			for _, g := range groups {
+				if str(g, "name") == str(input, "name") && str(g, "key") != key {
+					return failure("name_exists", 409)
+				}
+			}
+			if current != nil && (kind == "agent" && integer(current, "monitorCount") > 0 || kind == "monitor" && integer(current, "agentCount") > 0) && !boolean(input["confirm_membership_reset"]) {
+				return failure("group_members_reset_required", 409)
+			}
+		}
 		for _, side := range []string{"monitor", "agent"} {
 			idField, kind := "monitorId", "group"
 			if side == "agent" {
@@ -458,24 +479,24 @@ func (a *App) managedGroupMembers(w http.ResponseWriter, r *http.Request) error 
 	if !contains([]string{"monitor", "agent"}, side) || !contains([]string{"add", "remove"}, action) || len(ids) < 1 || len(ids) > 500 {
 		return failure("invalid_request", 400)
 	}
-	groups, e := a.managedGroups(r.Context())
-	if e != nil {
-		return e
-	}
-	groupID := ""
-	for _, g := range groups {
-		if str(g, "key") == r.PathValue("key") {
-			field := "monitorId"
-			if side == "agent" {
-				field = "agentId"
-			}
-			groupID = str(g, field)
-		}
-	}
-	if groupID == "" {
-		return failure("invalid_group", 400)
-	}
 	e = a.store.mutateDomain(r.Context(), domainInventory, func(t *transaction) error {
+		groups, e := t.managedGroups()
+		if e != nil {
+			return e
+		}
+		groupID := ""
+		for _, g := range groups {
+			if str(g, "key") == r.PathValue("key") {
+				field := "monitorId"
+				if side == "agent" {
+					field = "agentId"
+				}
+				groupID = str(g, field)
+			}
+		}
+		if groupID == "" {
+			return failure("invalid_group", 400)
+		}
 		for _, id := range ids {
 			row, e := t.getForUpdate(side, id)
 			if e != nil {

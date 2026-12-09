@@ -330,6 +330,7 @@ func (a *App) twoFactorRoutes() {
 
 		tokenHash := digest(challengeToken)
 		var verifiedUser Object
+		var verificationErr error
 		err = a.store.mutateDomain(r.Context(), domainAccounts, func(t *transaction) error {
 			challenge, e := t.get("two_factor_challenge", tokenHash)
 			if e != nil {
@@ -337,14 +338,17 @@ func (a *App) twoFactorRoutes() {
 			}
 			if challenge == nil || integer(challenge, "expires_at") <= now {
 				if challenge != nil {
-					_ = t.remove("two_factor_challenge", tokenHash)
+					if e := t.remove("two_factor_challenge", tokenHash); e != nil {
+						return e
+					}
 				}
-				return failure("two_factor_challenge_expired", 401)
+				verificationErr = failure("two_factor_challenge_expired", 401)
+				return nil
 			}
 			attempts := integer(challenge, "attempts")
 			if attempts >= twoFactorMaxAttempts {
-				_ = t.remove("two_factor_challenge", tokenHash)
-				return failure("too_many_attempts", 429)
+				verificationErr = failure("too_many_attempts", 429)
+				return t.remove("two_factor_challenge", tokenHash)
 			}
 
 			userID := str(challenge, "user_id")
@@ -357,8 +361,8 @@ func (a *App) twoFactorRoutes() {
 				return e
 			}
 			if u == nil || totpRec == nil || !boolean(totpRec["enabled"]) {
-				_ = t.remove("two_factor_challenge", tokenHash)
-				return failure("two_factor_challenge_expired", 401)
+				verificationErr = failure("two_factor_challenge_expired", 401)
+				return t.remove("two_factor_challenge", tokenHash)
 			}
 
 			verified := false
@@ -392,24 +396,29 @@ func (a *App) twoFactorRoutes() {
 			}
 
 			if !verified {
+				verificationErr = failure("invalid_two_factor_code", 401)
 				if attempts+1 >= twoFactorMaxAttempts {
-					_ = t.remove("two_factor_challenge", tokenHash)
-				} else {
-					challenge["attempts"] = attempts + 1
-					_ = t.put("two_factor_challenge", tokenHash, challenge)
+					return t.remove("two_factor_challenge", tokenHash)
 				}
-				return failure("invalid_two_factor_code", 401)
+				challenge["attempts"] = attempts + 1
+				return t.put("two_factor_challenge", tokenHash, challenge)
 			}
 
 			if e := t.remove("two_factor_challenge", tokenHash); e != nil {
 				return e
 			}
-			_ = t.remove("login_limit", ipKey)
+			if e := t.remove("login_limit", ipKey); e != nil {
+				return e
+			}
 			verifiedUser = u
 			return nil
 		})
 		if err != nil {
 			return err
+		}
+
+		if verificationErr != nil {
+			return verificationErr
 		}
 
 		expires, err := a.createSession(w, r, str(verifiedUser, "id"))

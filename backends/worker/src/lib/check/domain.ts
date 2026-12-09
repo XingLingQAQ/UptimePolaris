@@ -1,5 +1,5 @@
 import { UP, WARN } from '../../types';
-import { budgetedFetch, ExternalBudgetExceeded, ExternalDeadlineExceeded, type ExternalRequestBudget } from '../http/request-budget';
+import { budgetedFetch, ExternalBudgetExceeded, type ExternalRequestBudget } from '../http/request-budget';
 import { daysUntil, errMsg, hostOf } from '../util';
 import type { CheckResult } from './types';
 
@@ -34,7 +34,10 @@ async function loadBootstrap(timeoutMs: number, budget?: ExternalRequestBudget):
     signal: AbortSignal.timeout(timeoutMs),
     headers: { accept: 'application/json' },
   }, budget);
-  if (!res.ok) throw new Error(`IANA bootstrap HTTP ${res.status}`);
+  if (!res.ok) {
+    await res.body?.cancel();
+    throw new Error(`IANA bootstrap HTTP ${res.status}`);
+  }
 
   const json = (await res.json()) as { services: BootstrapService[] };
   const map = new Map<string, string>();
@@ -61,7 +64,8 @@ async function rdapBaseFor(domain: string, timeoutMs: number, budget?: ExternalR
     const map = await loadBootstrap(timeoutMs, budget);
     const found = map.get(tld);
     if (found) return found;
-  } catch {
+  } catch (error) {
+    if (error instanceof ExternalBudgetExceeded) throw error;
     if (budget?.remaining === 0) throw new ExternalBudgetExceeded();
     // Bootstrap unreachable; fall through to the static table.
     // 无法获取引导文件时回退到静态表。
@@ -117,9 +121,11 @@ export async function checkDomain(o: DomainCheckOptions): Promise<CheckResult> {
     }, o.budget);
 
     if (res.status === 404) {
+      await res.body?.cancel();
       return { status: WARN, latencyMs: Date.now() - start, statusCode: 404, message: `RDAP: ${domain} not found` };
     }
     if (!res.ok) {
+      await res.body?.cancel();
       return { status: WARN, latencyMs: Date.now() - start, statusCode: res.status, message: `RDAP HTTP ${res.status}` };
     }
 
@@ -130,7 +136,11 @@ export async function checkDomain(o: DomainCheckOptions): Promise<CheckResult> {
       return { status: WARN, latencyMs: Date.now() - start, statusCode: res.status, message: 'no expiration event in RDAP' };
     }
 
-    const days = daysUntil(expiry.eventDate);
+    const expiryTime = typeof expiry.eventDate === 'string' ? Date.parse(expiry.eventDate) : NaN;
+    const days = Number.isFinite(expiryTime) ? daysUntil(expiry.eventDate) : NaN;
+    if (!Number.isFinite(days)) {
+      return { status: WARN, latencyMs: Date.now() - start, statusCode: res.status, message: 'RDAP data error: invalid expiration date' };
+    }
     const latencyMs = Date.now() - start;
     const status = days <= o.warnDays ? WARN : UP;
 
@@ -143,7 +153,7 @@ export async function checkDomain(o: DomainCheckOptions): Promise<CheckResult> {
       daysLeft: days,
     };
   } catch (e) {
-    if (e instanceof ExternalDeadlineExceeded) throw e;
+    if (e instanceof ExternalBudgetExceeded) throw e;
     return { status: WARN, latencyMs: Date.now() - start, statusCode: 0, message: errMsg(e) };
   }
 }

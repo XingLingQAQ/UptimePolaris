@@ -17,8 +17,7 @@ const FAIL_TTL_MS = 30_000;
 
 interface ProbeEntry {
   at: number;
-  ok: boolean;
-  missing: string[];
+  result: SchemaCheck;
 }
 
 /** 当前 isolate 内按目标和 TTL 复用结果。 / Reuse results by target and TTL within the current isolate. */
@@ -40,23 +39,17 @@ export async function ensureSchemaReady(env: Env): Promise<SchemaCheck> {
 
   const now = Date.now();
   const target = env.DATABASE_URL ?? '';
-  if (cache && cache.target === target && now - cache.at < (cache.ok ? OK_TTL_MS : FAIL_TTL_MS)) return toCheck(cache);
+  if (cache && cache.target === target && now - cache.at < (cache.result.ok ? OK_TTL_MS : FAIL_TTL_MS)) return cache.result;
 
-  let entry: ProbeEntry;
+  let result: SchemaCheck;
   try {
-    const result = await probeSchema(env);
-    entry = { at: now, ok: result.ok, missing: result.missing };
-  } catch (e) {
-    // The probe itself failed - the server is unreachable, the role lacks
-    // permission, or a query errored for a reason that is not "table does not
-    // exist". That is not the same state as a schema that is merely behind, and
-    // it must not be reported as one, or an operator would run a migration
-    // against a database whose real problem is connectivity.
-    // 探测本身失败：可能是服务器不可达、角色缺少权限，或查询因“表不存在”以外的原因出错。
-    // 这不同于结构落后，不能误报；否则管理员可能对真正问题是连接性的数据库运行迁移。
+    const probe = await probeSchema(env);
+    result = probe.ok ? { ok: true } : {
+      ok: false, error: 'schema_behind', missing: probe.missing, message: schemaBehindMessage(probe.missing),
+    };
+  } catch {
     console.error(JSON.stringify({ event: 'schema_probe_failed' }));
-    cache = { at: now, ok: false, missing: [], target };
-    return {
+    result = {
       ok: false,
       error: 'database_unavailable',
       message:
@@ -65,16 +58,6 @@ export async function ensureSchemaReady(env: Env): Promise<SchemaCheck> {
     };
   }
 
-  cache = { ...entry, target };
-  return toCheck(entry);
-}
-
-function toCheck(entry: ProbeEntry): SchemaCheck {
-  if (entry.ok) return { ok: true };
-  return {
-    ok: false,
-    error: 'schema_behind',
-    missing: entry.missing,
-    message: schemaBehindMessage(entry.missing),
-  };
+  cache = { at: now, target, result };
+  return result;
 }

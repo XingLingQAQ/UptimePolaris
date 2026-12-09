@@ -4,6 +4,7 @@ import { DIRECT_LATENCY_CAPABILITY, latencyETagMatches } from '../../../../../sh
 import { isActiveProbeType, requiredProbeCapabilities } from '../../../../../shared/probe-capabilities';
 import { parseOptions, type Agent, type Env, type Monitor } from '../../types';
 import { getDB } from '../db/factory';
+import type { DBAdapter } from '../db/adapter';
 import { hostSQL } from './host-monitor';
 import { agentLatencyCapabilities, agentLatencyConfig } from './direct-latency';
 import { monitorProbeSources, sourceVersion } from './probes';
@@ -55,27 +56,66 @@ export async function handleAgentDirectConfig(c: Context<{ Bindings: Env }>): Pr
 
 export async function submitDirectMonitorProbeResults(env: Env, agent: Agent, input: unknown, now = Math.floor(Date.now() / 1000)): Promise<MonitorProbeResults> {
   const db = getDB(env);
-  const current = await db.queryOne<Agent & { probe_capabilities: string | null }>(hostSQL(db,
-    'SELECT a.*,m.probe_capabilities FROM agents a LEFT JOIN machine_live m ON m.agent_id=a.id WHERE a.id=? AND a.token=?'), [agent.id, agent.token]);
-  if (!current) throw new MonitorProbeRequestError('invalid token', 401);
-  if (!current.active || parseOptions<{ probe_enabled?: boolean }>(current.options_json).probe_enabled === false) throw new MonitorProbeRequestError('agent_probe_disabled', 403);
   const samples = parseDirectMonitorProbeSamples(input);
   if (!samples) throw new MonitorProbeRequestError('probe_results_invalid', 400);
-  const capabilities: string[] = JSON.parse(current.probe_capabilities ?? '[]');
   const ids = [...new Set(samples.map(sample => sample.monitor_id))];
-  const monitors = await db.query<Monitor>(hostSQL(db, `SELECT * FROM monitors WHERE id IN (${ids.map(() => '?').join(',')})`), ids);
-  if (!capabilities.includes(DIRECT_MONITOR_PROBE_CAPABILITY) || monitors.length !== ids.length || monitors.some(monitor => !assigned(monitor, agent.id, capabilities))) throw new MonitorProbeRequestError('monitor_target_forbidden', 403);
-  const targets = new Map((await Promise.all(monitors.map(monitor => monitorTarget(monitor, agent.id)))).map(target => [target.monitor_id, target]));
-  const writes = samples.map(sample => {
-    const target = targets.get(sample.monitor_id)!;
-    if (sample.source_version !== target.source_version) throw new MonitorProbeRequestError('monitor_target_stale', 409);
-    const status = directMonitorProbeStatus(sample, target, now);
-    if (status === null) throw new MonitorProbeRequestError('probe_results_invalid', 400);
-    return { sql: hostSQL(db, 'INSERT INTO monitor_probe_samples(monitor_id,node_id,scheduled_at,source_version,observed_at,status,latency_ms,status_code,message,steps_json,days_left,records_json,addons_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(monitor_id,node_id,scheduled_at,source_version) DO NOTHING'),
-      params: [sample.monitor_id, agent.id, sample.scheduled_at, sample.source_version, sample.observed_at, status, sample.latency_ms,
-        sample.status_code, sample.message, JSON.stringify(sample.steps ?? null), sample.days_left ?? null, JSON.stringify(sample.records ?? null), JSON.stringify(sample.addons ?? {})] };
-  });
-  const accepted = (await db.commit(writes)).reduce((sum, count) => sum + count, 0);
+  const prepare = async (reader: DBAdapter, lock = '') => {
+    const current = await reader.queryOne<Agent>(hostSQL(reader,
+      'SELECT * FROM agents WHERE id=? AND token=?' + lock), [agent.id, agent.token]);
+    if (!current) throw new MonitorProbeRequestError('invalid token', 401);
+    if (!current.active || parseOptions<{ probe_enabled?: boolean }>(current.options_json).probe_enabled === false) throw new MonitorProbeRequestError('agent_probe_disabled', 403);
+    const live = await reader.queryOne<{ probe_capabilities: string | null }>(hostSQL(reader,
+      'SELECT probe_capabilities FROM machine_live WHERE agent_id=?' + lock), [agent.id]);
+    const capabilities: string[] = JSON.parse(live?.probe_capabilities ?? '[]');
+    const monitors = await reader.query<Monitor>(hostSQL(reader,
+      `SELECT * FROM monitors WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY id` + lock), ids);
+    if (!capabilities.includes(DIRECT_MONITOR_PROBE_CAPABILITY) || monitors.length !== ids.length || monitors.some(monitor => !assigned(monitor, agent.id, capabilities))) throw new MonitorProbeRequestError('monitor_target_forbidden', 403);
+    const targets = new Map((await Promise.all(monitors.map(monitor => monitorTarget(monitor, agent.id)))).map(target => [target.monitor_id, target]));
+    const writes = samples.map(sample => {
+      const target = targets.get(sample.monitor_id)!;
+      if (sample.source_version !== target.source_version) throw new MonitorProbeRequestError('monitor_target_stale', 409);
+      const status = directMonitorProbeStatus(sample, target, now);
+      if (status === null) throw new MonitorProbeRequestError('probe_results_invalid', 400);
+      return { sql: hostSQL(reader, 'INSERT INTO monitor_probe_samples(monitor_id,node_id,scheduled_at,source_version,observed_at,status,latency_ms,status_code,message,steps_json,days_left,records_json,addons_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(monitor_id,node_id,scheduled_at,source_version) DO NOTHING'),
+        params: [sample.monitor_id, agent.id, sample.scheduled_at, sample.source_version, sample.observed_at, status, sample.latency_ms,
+          sample.status_code, sample.message, JSON.stringify(sample.steps ?? null), sample.days_left ?? null, JSON.stringify(sample.records ?? null), JSON.stringify(sample.addons ?? {})] };
+    });
+    return { current, live: live!, monitors, writes };
+  };
+  let counts: number[];
+  if (db.type === 'postgres') {
+    counts = await db.transaction(async tx => {
+      const { writes } = await prepare(tx, ' FOR UPDATE');
+      const counts: number[] = [];
+      for (const write of writes) counts.push((await tx.execute(write.sql, write.params)).rowsAffected);
+      return counts;
+    });
+  } else {
+    const { current, live, monitors, writes } = await prepare(db);
+    const fields = ['active', 'type', 'target', 'method', 'expected_status', 'keyword', 'interval_sec', 'timeout_ms', 'warn_days', 'check_ssl', 'check_domain', 'check_dns', 'options_json'];
+    const mismatch = fields.map(field => `m.${field} IS NOT json_extract(snapshot.value, '$.${field}')`).join(' OR ');
+    // A separate NOT NULL guard must run even when every sample is a duplicate.
+    // 独立的 NOT NULL 守卫保证重复样本也不能绕过快照校验。
+    const guard = {
+      sql: `INSERT INTO monitor_probe_samples(monitor_id,node_id,scheduled_at,source_version,observed_at,status,latency_ms)
+        SELECT NULL,?1,0,'',0,0,0 WHERE NOT EXISTS (
+          SELECT 1 FROM agents a JOIN machine_live l ON l.agent_id=a.id
+          WHERE a.id=?1 AND a.token=?2 AND a.active=?3 AND a.options_json IS ?4 AND l.probe_capabilities IS ?5
+        ) OR EXISTS (
+          SELECT 1 FROM json_each(?6) snapshot LEFT JOIN monitors m ON m.id=json_extract(snapshot.value,'$.id')
+          WHERE m.id IS NULL OR ${mismatch}
+        )`,
+      params: [agent.id, current.token, current.active, current.options_json, live.probe_capabilities, JSON.stringify(monitors)],
+    };
+    try {
+      counts = (await db.commit([guard, ...writes])).slice(1);
+    } catch (error) {
+      if (!String(error).includes('NOT NULL constraint failed: monitor_probe_samples.monitor_id')) throw error;
+      await prepare(db);
+      throw new MonitorProbeRequestError('monitor_target_stale', 409);
+    }
+  }
+  const accepted = counts.reduce((sum, count) => sum + count, 0);
   return { ok: true, accepted, duplicate: samples.length - accepted, rejected: 0 };
 }
 
