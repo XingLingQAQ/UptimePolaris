@@ -68,7 +68,7 @@ export async function recordDelivery(
       input.monitorId,
       input.monitorName,
       input.status,
-      input.ok ? 1 : 0,
+      db.type === 'postgres' ? input.ok : Number(input.ok),
       Math.max(0, Math.round(input.latencyMs)),
       input.ok || !input.error ? null : scrubError(input.error),
       input.at,

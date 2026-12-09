@@ -150,7 +150,7 @@ func TestDirectLatencyAPI(t *testing.T) {
 	}
 	for _, value := range targets {
 		target := object(value)
-		if len(target) != 7 || !contains([]string{str(tcp, "id"), str(icmp, "id"), str(ipv6, "id")}, str(target, "id")) {
+		if len(target) != 8 || !contains([]string{str(tcp, "id"), str(icmp, "id"), str(ipv6, "id")}, str(target, "id")) {
 			t.Fatal(target)
 		}
 		if str(target, "id") == str(ipv6, "id") && str(target, "target") != "[2001:db8::2]:443" || str(target, "id") == str(icmp, "id") && str(target, "target") != "2001:db8::1" {
@@ -222,7 +222,12 @@ func TestDirectLatencyAPI(t *testing.T) {
 		}
 		return result
 	}
-	sample := Object{"target_id": tcp["id"], "observed_at": now, "success": true, "latency_ms": 12.5}
+	versions := map[string]string{}
+	for _, raw := range array(call("GET", configPath, nil, 200)["latency_targets"]) {
+		target := object(raw)
+		versions[str(target, "id")] = str(target, "target_version")
+	}
+	sample := Object{"target_id": tcp["id"], "target_version": versions[str(tcp, "id")], "observed_at": now, "success": true, "latency_ms": 12.5}
 	fixture := directLatencyFixture(t)
 	for _, value := range array(fixture["samples"]) {
 		item := object(value)
@@ -289,7 +294,7 @@ func TestDirectLatencyAPI(t *testing.T) {
 	if _, err := s.app.store.db.Exec("CREATE TRIGGER direct_latency_fail BEFORE INSERT ON agent_latency_samples WHEN NEW.error='rollback' BEGIN SELECT RAISE(ABORT,'fixture failure'); END"); err != nil {
 		t.Fatal(err)
 	}
-	failing := []any{sample, Object{"target_id": icmp["id"], "observed_at": now, "success": false, "error": "rollback"}}
+	failing := []any{sample, Object{"target_id": icmp["id"], "target_version": versions[str(icmp, "id")], "observed_at": now, "success": false, "error": "rollback"}}
 	if str(call("POST", path, Object{"samples": failing}, 500), "error") != "internal_error" || str(call("POST", pushPath, frame(failing), 500), "error") != "internal_error" {
 		t.Fatal("persistence failure response")
 	}
@@ -299,7 +304,7 @@ func TestDirectLatencyAPI(t *testing.T) {
 	if _, err := s.app.store.db.Exec("DROP TRIGGER direct_latency_fail"); err != nil {
 		t.Fatal(err)
 	}
-	samples := []any{sample, Object{"target_id": icmp["id"], "observed_at": now, "success": false, "error": "timeout"}, sample}
+	samples := []any{sample, Object{"target_id": icmp["id"], "target_version": versions[str(icmp, "id")], "observed_at": now, "success": false, "error": "timeout"}, sample}
 	response = call("POST", path, Object{"samples": samples}, 200)
 	if integer(response, "accepted") != 2 || integer(response, "duplicate") != 1 || integer(response, "rejected") != 0 || response["ok"] != true {
 		t.Fatal(response)
@@ -364,6 +369,20 @@ func TestDirectLatencyAPI(t *testing.T) {
 			t.Fatal("disabled agent accepted")
 		}
 		call("POST", "/api/admin/agents/"+id+"/"+action, Object{key: true}, 200)
+	}
+	call("PUT", "/api/admin/agent-latency-targets/"+str(tcp, "id"), Object{"host": "changed.example"}, 200)
+	if str(call("POST", path, Object{"samples": []any{sample}}, 409), "error") != "latency_target_stale" {
+		t.Fatal("old target version accepted")
+	}
+	next := clone(sample)
+	for _, raw := range array(call("GET", configPath, nil, 200)["latency_targets"]) {
+		target := object(raw)
+		if target["id"] == tcp["id"] {
+			next["target_version"] = target["target_version"]
+		}
+	}
+	if next["target_version"] == sample["target_version"] || integer(call("POST", path, Object{"samples": []any{next}}, 200), "accepted") != 1 {
+		t.Fatal("new target version in same second not accepted")
 	}
 	call("PUT", "/api/admin/agent-latency-targets/"+str(tcp, "id"), Object{"enabled": false}, 200)
 	rejectTarget(str(tcp, "id"))

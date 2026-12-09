@@ -192,7 +192,12 @@ export function ThemeEditor({
   const [error, setError] = useState<unknown>(null);
   const [success, setSuccess] = useState(false);
 
-  // Sync draft state when switching targets or when initial remote data arrives.
+  const currentSnapshot = `${activeTarget}:${JSON.stringify(values)}:${headCode}:${contentHtml}:${hasVisualLayout ? JSON.stringify(pageLayout) : ''}`;
+  const dirty = savedSnapshot !== '' && currentSnapshot !== savedSnapshot;
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
+
+  // Sync draft state when switching targets or when fresh remote data arrives without clobbering local edits.
   const syncedKey = useRef<string>('');
   useEffect(() => {
     const normalizedLayout = thirdPartyLayout
@@ -207,7 +212,8 @@ export function ThemeEditor({
     const nextHead = isAdminPanel ? '' : (currentPage.headCode ?? '');
     const nextHtml = isAdminPanel ? '' : (currentPage.contentHtml ?? '');
     const key = `${activeTarget}:${JSON.stringify(nextValues)}:${nextHead}:${nextHtml}:${hasVisualLayout ? JSON.stringify(normalizedLayout) : ''}`;
-    if (syncedKey.current.startsWith(`${activeTarget}:`) && savedSnapshot !== '') return;
+    if (syncedKey.current === key) return;
+    if (syncedKey.current.startsWith(`${activeTarget}:`) && dirtyRef.current) return;
     syncedKey.current = key;
     setValues(nextValues);
     setHeadCode(nextHead);
@@ -225,9 +231,6 @@ export function ThemeEditor({
         : [];
     if (nextViews.length > 0 && !nextViews.includes(activeView)) setActiveView(nextViews[0]);
   }, [activeTarget, isAdminPanel, currentPage, panelLayouts.data?.layouts, thirdPartyLayout, hasVisualLayout]);
-
-  const currentSnapshot = `${activeTarget}:${JSON.stringify(values)}:${headCode}:${contentHtml}:${hasVisualLayout ? JSON.stringify(pageLayout) : ''}`;
-  const dirty = savedSnapshot !== '' && currentSnapshot !== savedSnapshot;
   const contentValid = isAdminPanel || (utf8Length(headCode) <= HEAD_CODE_MAX_BYTES && utf8Length(contentHtml) <= CONTENT_HTML_MAX_BYTES);
   const layoutValid = isAdminPanel || builtin
     ? validatePageLayout(pageLayout, activeTarget)
@@ -267,9 +270,11 @@ export function ThemeEditor({
     setError(null);
     try {
       if (isAdminPanel) {
-        await savePanelLayout(activeTarget, pageLayout);
-        const snap = `${activeTarget}:${JSON.stringify({})}:${''}:${''}:${JSON.stringify(pageLayout)}`;
+        const result = await savePanelLayout(activeTarget, pageLayout);
+        const savedLayout = normalizePageLayout(activeTarget, result.layouts[activeTarget] ?? pageLayout);
+        const snap = `${activeTarget}:${JSON.stringify({})}:${''}:${''}:${JSON.stringify(savedLayout)}`;
         syncedKey.current = snap;
+        setPageLayout(savedLayout);
         setSavedSnapshot(snap);
         setSuccess(true);
       } else {

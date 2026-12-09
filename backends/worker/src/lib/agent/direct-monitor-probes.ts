@@ -71,8 +71,9 @@ export async function submitDirectMonitorProbeResults(env: Env, agent: Agent, in
     if (sample.source_version !== target.source_version) throw new MonitorProbeRequestError('monitor_target_stale', 409);
     const status = directMonitorProbeStatus(sample, target, now);
     if (status === null) throw new MonitorProbeRequestError('probe_results_invalid', 400);
-    return { sql: hostSQL(db, 'INSERT INTO monitor_probe_samples(monitor_id,node_id,scheduled_at,source_version,observed_at,status,latency_ms) VALUES (?,?,?,?,?,?,?) ON CONFLICT(monitor_id,node_id,scheduled_at) DO NOTHING'),
-      params: [sample.monitor_id, agent.id, sample.scheduled_at, sample.source_version, sample.observed_at, status, sample.latency_ms] };
+    return { sql: hostSQL(db, 'INSERT INTO monitor_probe_samples(monitor_id,node_id,scheduled_at,source_version,observed_at,status,latency_ms,status_code,message,steps_json,days_left,records_json,addons_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(monitor_id,node_id,scheduled_at,source_version) DO NOTHING'),
+      params: [sample.monitor_id, agent.id, sample.scheduled_at, sample.source_version, sample.observed_at, status, sample.latency_ms,
+        sample.status_code, sample.message, JSON.stringify(sample.steps ?? null), sample.days_left ?? null, JSON.stringify(sample.records ?? null), JSON.stringify(sample.addons ?? {})] };
   });
   const accepted = (await db.commit(writes)).reduce((sum, count) => sum + count, 0);
   return { ok: true, accepted, duplicate: samples.length - accepted, rejected: 0 };

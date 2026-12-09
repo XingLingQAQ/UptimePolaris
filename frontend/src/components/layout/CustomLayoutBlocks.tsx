@@ -317,6 +317,8 @@ export function CustomLayoutBlock({
   const t = useTranslations('presentation');
   const props = block.props ?? {};
   const [dismissed, setDismissed] = useState(false);
+  const rawHtml = block.type === 'custom_html' && typeof props.html === 'string' ? props.html : '';
+  const safeHtml = useMemo(() => (rawHtml ? sanitizeCustomHtml(rawHtml) : ''), [rawHtml]);
 
   useEffect(() => {
     if (isPreview) setDismissed(false);
@@ -398,8 +400,6 @@ export function CustomLayoutBlock({
 
   if (block.type === 'custom_html') {
     const title = typeof props.title === 'string' ? props.title.trim() : '';
-    const rawHtml = typeof props.html === 'string' ? props.html : '';
-    const safeHtml = useMemo(() => sanitizeCustomHtml(rawHtml), [rawHtml]);
     if (!title && !safeHtml.trim() && !isPreview) return null;
 
     return (

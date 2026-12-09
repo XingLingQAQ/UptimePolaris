@@ -116,6 +116,8 @@ ON CONFLICT(username) DO UPDATE SET
   updated_at           = excluded.updated_at,
   failed_count         = 0,
   locked_until         = 0;
+DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE username = '${normalized}');
+DELETE FROM auth_two_factor_challenges WHERE user_id = (SELECT id FROM users WHERE username = '${normalized}');
 UPDATE auth_setup_state SET completed=1, claim_id=NULL
 WHERE id=1 AND EXISTS (SELECT 1 FROM users);
 `;

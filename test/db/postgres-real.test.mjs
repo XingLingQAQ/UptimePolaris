@@ -4,6 +4,7 @@ import { testAgentTelemetry } from '../backend/agent-telemetry';
 import telemetryFixture from '../fixtures/agent-telemetry-config.json' with { type: 'json' };
 import { testPostgresOperations } from '../operations/postgres.test';
 import { testPostgresProbeCapabilities } from '../agents/agent-probe-capabilities-postgres.test';
+import { testPostgresDirectResults } from '../agents/direct-results-postgres.test.mjs';
 // 使用独占 PostgreSQL 数据库验证事务、认证、租约与业务读写。
 // Use an owned PostgreSQL database to check transactions, authentication, leases, and business data.
 
@@ -75,6 +76,7 @@ try {
   const schemaProbe = await probeSchema({ DATABASE_TYPE: 'postgres', DATABASE_URL: url }, db);
   assert.equal(schemaProbe.ok, true, `full schema probe: ${schemaProbe.missing.join(', ')}`);
   await testPostgresProbeCapabilities(db, url);
+  await testPostgresDirectResults(url);
 
   const historyEnv = { DATABASE_TYPE: 'postgres', DATABASE_URL: url };
   const archiveDay = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
@@ -613,11 +615,11 @@ try {
   }
   await db.execute('UPDATE pending_notifications SET next_attempt=$1 WHERE id=$2', [now + 30, 'ordered-down']);
   assert.equal((await db.query(eventsSQL.postgres.listPending, [now + 10, now + 10, now - 86400, now - 86400, 20])).length, 0);
-  assert.equal((await db.execute(eventsSQL.postgres.claimPending, [now + 100, 'ordered-up', now + 10, now + 10, now - 86400, now - 86400])).rowsAffected, 0);
+  assert.equal((await db.execute(eventsSQL.postgres.claimPending, [now + 100, 'ordered-lease', 'ordered-up', now + 10, now + 10, now - 86400, now - 86400])).rowsAffected, 0);
   const firstPending = await db.query(eventsSQL.postgres.listPending, [now + 31, now + 31, now - 86400, now - 86400, 20]);
   assert.equal(firstPending.length, 1);
   assert.equal(firstPending[0].id, 'ordered-down');
-  await db.execute(eventsSQL.postgres.deletePending, ['ordered-down', 'ordered-channel']);
+  await db.execute("DELETE FROM pending_notifications WHERE event_id='ordered-down' AND channel_id='ordered-channel'");
   const nextPending = await db.query(eventsSQL.postgres.listPending, [now + 31, now + 31, now - 86400, now - 86400, 20]);
   assert.equal(nextPending.length, 1);
   assert.equal(nextPending[0].id, 'ordered-up');

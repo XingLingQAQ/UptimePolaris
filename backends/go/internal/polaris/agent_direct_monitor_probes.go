@@ -3,6 +3,7 @@ package polaris
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -282,8 +283,13 @@ func (a *App) submitDirectMonitorProbeResults(ctx context.Context, agent, input 
 			if !valid {
 				return failure("probe_results_invalid", 400)
 			}
-			id := fmt.Sprintf("%s:%s:%d", str(sample, "monitor_id"), str(agent, "id"), integer(sample, "scheduled_at"))
-			row := project(sample, []string{"monitor_id", "scheduled_at", "source_version", "observed_at", "latency_ms"})
+			id := fmt.Sprintf("%s:%s:%d:%s", str(sample, "monitor_id"), str(agent, "id"), integer(sample, "scheduled_at"), str(sample, "source_version"))
+			row := project(sample, []string{"monitor_id", "scheduled_at", "source_version", "observed_at", "latency_ms", "status_code", "message"})
+			for _, key := range []string{"steps", "days_left", "records", "addons"} {
+				if value, present := sample[key]; present {
+					row[key] = value
+				}
+			}
 			row["node_id"], row["status"] = agent["id"], status
 			inserted, err := t.insert("probe_sample", id, row)
 			if err != nil {
@@ -328,6 +334,9 @@ func (a *App) directMonitorSamples(ctx context.Context, m Object, agentID string
 	if err != nil {
 		return nil, err
 	}
+	for _, row := range rows {
+		row["primary"], _ = probeResultDetails(str(m, "type"), row, len(array(options(m)["steps"])))
+	}
 	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
 		rows[i], rows[j] = rows[j], rows[i]
 	}
@@ -350,7 +359,39 @@ func (a *App) completeDirectMonitorProbe(ctx context.Context, m Object, agentID 
 		}
 		snapshot := clone(m)
 		snapshot["_source_observed_at"] = sample["observed_at"]
-		_, err = a.persistCheck(ctx, snapshot, CheckResult{Status: int(integer(sample, "status")), LatencyMs: number(sample["latency_ms"])}, Object{}, false)
+		primary := CheckResult{Status: int(integer(sample, "status")), LatencyMs: number(sample["latency_ms"]), StatusCode: int(integer(sample, "status_code")), Message: str(sample, "message")}
+		details, _ := probeResultDetails(str(m, "type"), sample, len(array(options(m)["steps"])))
+		if err = json.Unmarshal([]byte(encode(details)), &primary); err != nil {
+			return err
+		}
+		addons := Object{}
+		host, _ := targetHost(m)
+		for kind, raw := range object(sample["addons"]) {
+			v := object(raw)
+			reading := Object{"st": v["status"], "msg": v["message"], "ts": v["observed_at"]}
+			if kind == "dns" {
+				reading["records"], reading["rcode"] = v["records"], v["rcode"]
+				reading["hostname"], reading["recordType"] = host, fallback(object(options(m)["dns"]), "recordType", "A")
+			} else {
+				reading["days"] = v["days_left"]
+				if v["days_left"] == nil || number(v["days_left"]) <= number(m["warn_days"]) {
+					reading["st"] = 2
+				}
+				if kind == "ssl" {
+					reading["tls_valid"], reading["checkKey"] = v["tls_valid"], sslCacheKey(m, "agent:"+agentID, integer(v, "observed_at"))
+					if !boolean(v["tls_valid"]) {
+						reading["st"] = 2
+					}
+				}
+			}
+			addons[kind] = reading
+		}
+		if boolean(m["check_ssl"]) && addons["ssl"] == nil {
+			if cached := cachedAgentSSL(m, live, agentID, now); cached != nil {
+				addons["ssl"] = cached
+			}
+		}
+		_, err = a.persistCheck(ctx, snapshot, primary, addons, false)
 		return err
 	}
 	return nil

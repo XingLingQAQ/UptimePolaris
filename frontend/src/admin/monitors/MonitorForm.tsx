@@ -289,6 +289,25 @@ export function MonitorForm({ monitor, onSaved, onCancel, onVocabChanged, defaul
     : pushDraft.data ? { ...pushDraft.data, id: monitor?.id ?? pushDraft.data.id } : null;
   const [testing, setTesting] = useState(false);
   const testRequest = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  const saveSeqRef = useRef(0);
+  const targetIdRef = useRef<string | null>(monitor?.id ?? null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      saveSeqRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    const nextTargetId = monitor?.id ?? null;
+    if (targetIdRef.current !== nextTargetId) {
+      targetIdRef.current = nextTargetId;
+      saveSeqRef.current += 1;
+    }
+  }, [monitor?.id]);
   const [result, setResult] = useState<CheckResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [httpChainDraft, setHttpChainDraft] = useState<HttpChainDraft>(() =>
@@ -709,7 +728,10 @@ export function MonitorForm({ monitor, onSaved, onCancel, onVocabChanged, defaul
   }
 
   async function handleSave() {
-    if (!canSubmit || savedPush) return;
+    if (!canSubmit || savedPush || saving) return;
+    const requestSeq = ++saveSeqRef.current;
+    const targetId = monitor?.id ?? null;
+    const isStale = () => !mountedRef.current || saveSeqRef.current !== requestSeq || targetIdRef.current !== targetId;
     setSaving(true);
     setError(null);
     try {
@@ -717,6 +739,7 @@ export function MonitorForm({ monitor, onSaved, onCancel, onVocabChanged, defaul
       if (needsPushCredentials && pushCredentials) payload.push_credentials = pushCredentials;
       if (monitor) {
         const response = await monitorsApi.updateMonitor(monitor.id, payload);
+        if (isStale()) return;
         if (payload.type === 'push' && monitor.type !== 'push') {
           setSavedPush({ id: monitor.id, token: response.push_token! });
           onSaved({ keepOpen: true });
@@ -724,6 +747,7 @@ export function MonitorForm({ monitor, onSaved, onCancel, onVocabChanged, defaul
         }
       } else {
         const response = await monitorsApi.createMonitor(payload);
+        if (isStale()) return;
         if (payload.type === 'push') {
           setSavedPush({ id: response.id, token: response.push_token! });
           onSaved({ keepOpen: true });
@@ -732,9 +756,9 @@ export function MonitorForm({ monitor, onSaved, onCancel, onVocabChanged, defaul
       }
       onSaved();
     } catch (e) {
-      setError(apiErrorMessage(e));
+      if (!isStale()) setError(apiErrorMessage(e));
     } finally {
-      setSaving(false);
+      if (!isStale()) setSaving(false);
     }
   }
 

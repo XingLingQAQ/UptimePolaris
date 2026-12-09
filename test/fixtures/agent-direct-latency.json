@@ -1,8 +1,8 @@
 {
   "now": 1700000000,
   "capability": "direct_latency_v1",
-  "version": "cfd0f0bbd30615fc",
-  "base": { "target_id": "tcp", "observed_at": 1700000000, "success": true, "latency_ms": 12.5 },
+  "version": "8a8462b66220fda6",
+  "base": { "target_id": "tcp", "target_version": "aaaaaaaaaaaaaaaa", "observed_at": 1700000000, "success": true, "latency_ms": 12.5 },
   "samples": [
     { "name": "zero latency", "patch": { "latency_ms": 0 }, "valid": true },
     { "name": "old boundary", "patch": { "observed_at": 1699999400 }, "valid": true },
@@ -28,6 +28,12 @@
     { "name": "null success", "patch": { "success": null }, "valid": false },
     { "name": "missing latency", "omit": ["latency_ms"], "valid": false },
     { "name": "null latency", "patch": { "latency_ms": null }, "valid": false },
+    { "name": "maximum latency", "patch": { "latency_ms": 3600000 }, "valid": true },
+    { "name": "excessive latency", "patch": { "latency_ms": 3600001 }, "valid": false },
+    { "name": "overflow latency", "patch": { "latency_ms": 1e308 }, "valid": false },
+    { "name": "missing version", "omit": ["target_version"], "valid": false },
+    { "name": "blank version", "patch": { "target_version": "" }, "valid": false },
+    { "name": "invalid version", "patch": { "target_version": 1 }, "valid": false },
     { "name": "negative latency", "patch": { "latency_ms": -1 }, "valid": false },
     { "name": "string latency", "patch": { "latency_ms": "12" }, "valid": false },
     { "name": "error on success", "patch": { "error": "error" }, "valid": false },
@@ -38,7 +44,7 @@
     { "name": "object error", "patch": { "success": false, "latency_ms": null, "error": {} }, "valid": false }
   ],
   "targets": [
-    { "id": "a", "protocol": "icmp", "host": "2001:db8::1", "port": null, "target": "2001:db8::1", "interval_seconds": 60, "timeout_ms": 3000 },
-    { "id": "b", "protocol": "tcp", "host": "2001:db8::2", "port": 443, "target": "[2001:db8::2]:443", "interval_seconds": 15, "timeout_ms": 500 }
+    { "id": "a", "target_version": "aaaaaaaaaaaaaaaa", "protocol": "icmp", "host": "2001:db8::1", "port": null, "target": "2001:db8::1", "interval_seconds": 60, "timeout_ms": 3000 },
+    { "id": "b", "target_version": "bbbbbbbbbbbbbbbb", "protocol": "tcp", "host": "2001:db8::2", "port": 443, "target": "[2001:db8::2]:443", "interval_seconds": 15, "timeout_ms": 500 }
   ]
 }

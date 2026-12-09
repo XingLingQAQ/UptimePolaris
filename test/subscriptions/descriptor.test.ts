@@ -122,6 +122,22 @@ test('source update time is not a snapshot observation time', () => {
   assert.equal(result.items[0].observation?.fetchedAt, now);
 });
 
+test('ambiguous snapshot joins are incomplete and numeric IDs stay decimal', () => {
+  const descriptor = structuredClone(KUMA_SUBSCRIPTION);
+  descriptor.observations = {
+    mode: 'snapshot', request: 'heartbeats', path: '$.rows',
+    join: { path: '$.id' }, status: { path: '$.status', map: { '1': 'up' } },
+  };
+  const result = parseSubscriptionResponses(descriptor, {
+    catalog: kuma([1000000]).catalog,
+    heartbeats: { rows: [{ id: 1000000, status: 1 }, { id: 1000000, status: 1 }] },
+  }, now);
+  assert.equal(result.complete, false);
+  assert.equal(result.items.length, 0);
+  assert.equal(result.issues[0].code, 'subscription_join_ambiguous');
+  assert.equal(result.issues[0].itemId, '1000000');
+});
+
 test('unknown statuses are visible issues, not healthy fallback values', () => {
   const data = kuma();
   data.heartbeats.heartbeatList['1'][0].status = 99;

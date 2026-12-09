@@ -28,12 +28,19 @@ import { api } from './backends/worker/src/api';
 import { scheduleLatencyJobs, invalidateLatencyTargetsCache } from './backends/worker/src/lib/agent/latency';
 import { D1Adapter } from './backends/worker/src/lib/db/d1';
 const now = ${fixture.now}; Date.now = () => now * 1000;
-let reads = 0, commits = 0;
+let reads = 0, commits = 0, race;
 const query = D1Adapter.prototype.query, commit = D1Adapter.prototype.commit;
 D1Adapter.prototype.query = function(sql, params) { if (sql === 'SELECT * FROM agent_latency_targets ORDER BY sort_order,name,id') reads++; return query.call(this, sql, params); };
-D1Adapter.prototype.commit = function(statements) { if (statements.some(s => s.sql.includes('INSERT INTO agent_latency_samples'))) commits++; return commit.call(this, statements); };
+D1Adapter.prototype.commit = async function(statements) {
+  if (statements.some(s => s.sql.includes('INSERT INTO agent_latency_samples'))) {
+    commits++;
+    if (race) { const write = race; race = undefined; await this.execute(write.sql, write.params); }
+  }
+  return commit.call(this, statements);
+};
 export default { async fetch(request, env, ctx) {
   const path = new URL(request.url).pathname;
+  if (path === '/__race') { race = await request.json(); return Response.json({ok:true}); }
   if (path === '/__schedule') { await scheduleLatencyJobs(env, now); return Response.json({ok:true}); }
   if (path === '/__stats') return Response.json({reads, commits});
   if (path === '/__clear') { invalidateLatencyTargetsCache(env); reads = 0; return Response.json({ok:true}); }
@@ -78,7 +85,7 @@ try {
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'private, no-cache');
   assert.deepEqual(config.latency_targets.map(t => t.id).sort(), [tcp.id, icmp.id, ipv6.id].sort());
-  for (const row of config.latency_targets) assert.deepEqual(Object.keys(row).sort(), ['id', 'protocol', 'host', 'port', 'target', 'interval_seconds', 'timeout_ms'].sort());
+  for (const row of config.latency_targets) assert.deepEqual(Object.keys(row).sort(), ['id', 'target_version', 'protocol', 'host', 'port', 'target', 'interval_seconds', 'timeout_ms'].sort());
   assert.equal(config.latency_targets.find(t => t.id === ipv6.id).target, '[2001:db8::2]:443');
   assert.equal(config.latency_targets.find(t => t.id === icmp.id).target, '2001:db8::1');
   assert.equal(config.latency_targets_version, await shared.latencyTargetsVersion(config.latency_targets));
@@ -99,7 +106,8 @@ try {
   for (const [method, path] of [['GET', '/api/public/agent/config/bad'], ['POST', '/api/public/agent/latency-results/bad']]) assert.equal((await request(path, method, method === 'POST' ? {} : undefined, 401)).error, 'invalid token');
 
   const path = `/api/public/agent/latency-results/${agent.token}`;
-  const sample = { ...fixture.base, target_id: tcp.id };
+  const versions = new Map((await request(configPath)).latency_targets.map(target => [target.id, target.target_version]));
+  const sample = { ...fixture.base, target_id: tcp.id, target_version: versions.get(tcp.id) };
   const frame = samples => ({ jsonrpc: '2.0', id: 1, method: 'latency_results', params: { samples } });
   const upgrade = await fetch(`/api/public/agent/${agent.token}`, 'GET', undefined, { Upgrade: 'websocket' });
   assert.equal(upgrade.status, 101);
@@ -136,13 +144,27 @@ try {
   await report(agent, capabilities);
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM agent_latency_samples').first()).n, 0);
   await db.prepare("CREATE TRIGGER direct_latency_fail BEFORE INSERT ON agent_latency_samples WHEN NEW.error='rollback' BEGIN SELECT RAISE(ABORT,'fixture failure'); END").run();
-  const failing = [sample, { ...sample, target_id: icmp.id, success: false, latency_ms: null, error: 'rollback' }];
+  const failing = [sample, { ...sample, target_id: icmp.id, target_version: versions.get(icmp.id), success: false, latency_ms: null, error: 'rollback' }];
   assert.equal((await request(path, 'POST', { samples: failing }, 500)).error, 'internal_error');
   assert.equal((await request(pushPath, 'POST', frame(failing), 500)).error, 'internal_error');
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM agent_latency_samples').first()).n, 0, 'failed batch rolls back every sample');
   await db.prepare('DROP TRIGGER direct_latency_fail').run();
+  for (const [sql, params, restore, status] of [
+    ['UPDATE agents SET token=? WHERE id=?', ['rotated', agent.id], ['UPDATE agents SET token=? WHERE id=?', [agent.token, agent.id]], 401],
+    ['UPDATE agents SET active=0 WHERE id=?', [agent.id], ['UPDATE agents SET active=1 WHERE id=?', [agent.id]], 403],
+    ['UPDATE agents SET options_json=? WHERE id=?', ['{"probe_enabled":false}', agent.id], ['UPDATE agents SET options_json=? WHERE id=?', [JSON.stringify({}), agent.id]], 403],
+    ['UPDATE machine_live SET probe_capabilities=? WHERE agent_id=?', ['[]', agent.id], ['UPDATE machine_live SET probe_capabilities=? WHERE agent_id=?', [JSON.stringify(capabilities), agent.id]], 409],
+    ['UPDATE agent_latency_targets SET host=? WHERE id=?', ['changed.example', icmp.id], ['UPDATE agent_latency_targets SET host=? WHERE id=?', [icmp.host, icmp.id]], 409],
+    ['UPDATE agent_latency_targets SET enabled=0 WHERE id=?', [icmp.id], ['UPDATE agent_latency_targets SET enabled=1 WHERE id=?', [icmp.id]], 409],
+    ['UPDATE agent_latency_targets SET agent_ids=? WHERE id=?', [JSON.stringify([other.id]), icmp.id], ['UPDATE agent_latency_targets SET agent_ids=? WHERE id=?', [JSON.stringify([agent.id]), icmp.id]], 409],
+  ]) {
+    await request('/__race', 'POST', { sql, params });
+    await request(path, 'POST', { samples: [sample, { ...sample, target_id: icmp.id, target_version: versions.get(icmp.id) }] }, status);
+    assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM agent_latency_samples').first()).n, 0, 'authorization/version race rolls back every sample');
+    await db.prepare(restore[0]).bind(...restore[1]).run();
+  }
   const commitsBefore = (await request('/__stats')).commits;
-  const samples = [sample, { ...sample, target_id: icmp.id, success: false, latency_ms: null, error: 'timeout' }, sample];
+  const samples = [sample, { ...sample, target_id: icmp.id, target_version: versions.get(icmp.id), success: false, latency_ms: null, error: 'timeout' }, sample];
   assert.deepEqual(await request(path, 'POST', { samples }), { ok: true, accepted: 2, duplicate: 1, rejected: 0 });
   assert.equal((await request('/__stats')).commits - commitsBefore, 1);
   const duplicate = { ack: true, ignored: false, ok: true, accepted: 0, duplicate: 3, rejected: 0 };
@@ -157,7 +179,7 @@ try {
   assert.equal((await request(path, 'POST', { samples: batch })).duplicate, 64);
   await request(pushPath, 'POST', [frame(batch), frame([sample])], 413);
   assert.equal(await jobCount(agent.id), 0);
-  const stored = await db.prepare('SELECT * FROM agent_latency_samples WHERE id=?').bind(`direct:${icmp.id}:${agent.id}:${fixture.now}`).first();
+  const stored = await db.prepare('SELECT * FROM agent_latency_samples WHERE id=?').bind(`direct:${icmp.id}:${agent.id}:${fixture.now}:${versions.get(icmp.id)}`).first();
   assert.deepEqual([stored.success, stored.latency_ms, stored.error, stored.checked_at], [0, null, 'timeout', new Date(fixture.now * 1000).toISOString()]);
 
   for (const change of [{ probe_enabled: false }, { active: false }]) {
@@ -171,6 +193,12 @@ try {
     if ('active' in change) await request(`/api/admin/agents/${agent.id}/active`, 'POST', { active: true });
     else await request(`/api/admin/agents/${agent.id}/probe`, 'POST', { enabled: true });
   }
+  await request(`/api/admin/agent-latency-targets/${tcp.id}`, 'PUT', { host: 'changed.example' });
+  assert.equal((await request(path, 'POST', { samples: [sample] }, 409)).error, 'latency_target_stale');
+  assert.equal((await send(frame([sample]))).error.code, -32009);
+  const nextVersion = (await request(configPath)).latency_targets.find(target => target.id === tcp.id).target_version;
+  assert.notEqual(nextVersion, sample.target_version);
+  assert.equal((await request(path, 'POST', { samples: [{ ...sample, target_version: nextVersion }] })).accepted, 1);
   await request(`/api/admin/agent-latency-targets/${tcp.id}`, 'PUT', { enabled: false });
   await rejectTarget(tcp.id);
   ws.close();

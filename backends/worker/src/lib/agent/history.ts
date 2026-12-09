@@ -3,7 +3,8 @@ import type { Env } from '../../types';
 import { analyticsDataset, AnalyticsWriter, dayBounds, queryAnalytics, readAnalyticsHistory } from '../analytics-engine';
 import { getDB } from '../db/factory';
 import { agentLiveSQL } from '../db/sql/agent';
-import type { DBType } from '../db/adapter';
+import type { DBAdapter, DBType } from '../db/adapter';
+import { hostSQL } from './host-monitor';
 import type { AgentMinuteSummary, ReportParams } from './protocol';
 
 const SUMMARY_FIELDS = ['bucket_ts', 'cpu_avg', 'cpu_max', 'mem_pct_avg', 'mem_pct_max', 'load_1_avg', 'load_5_avg',
@@ -32,7 +33,23 @@ export function agentSummaryWrites(type: DBType, agentId: string, report: Report
     }));
 }
 
-export function writeAgentHistory(env: Env, agentId: string, report: ReportParams, advanced: boolean, inserted: AgentMinuteSummary[]): void {
+export async function pendingAgentHistory(db: DBAdapter, agentId: string, summaries: AgentMinuteSummary[]): Promise<AgentMinuteSummary[]> {
+  if (!summaries.length) return [];
+  const buckets = [...new Set(summaries.map(row => Math.floor(row.bucket_ts / 300) * 300))];
+  const rows = await db.query<{ bucket_ts: number; minute_mask: number; analytics_mask: number }>(hostSQL(db,
+    `SELECT bucket_ts,minute_mask,analytics_mask FROM machine_history WHERE agent_id=? AND bucket_ts IN (${buckets.map(() => '?').join(',')})`), [agentId, ...buckets]);
+  const byBucket = new Map(rows.map(row => [Number(row.bucket_ts), row]));
+  const seen = new Set<number>();
+  return summaries.filter(summary => {
+    if (seen.has(summary.bucket_ts)) return false;
+    seen.add(summary.bucket_ts);
+    const row = byBucket.get(Math.floor(summary.bucket_ts / 300) * 300);
+    const bit = 1 << ((summary.bucket_ts % 300) / 60);
+    return row && (row.minute_mask & bit) !== 0 && (row.analytics_mask & bit) === 0;
+  });
+}
+
+export async function writeAgentHistory(env: Env, agentId: string, report: ReportParams, advanced: boolean, inserted: AgentMinuteSummary[]): Promise<void> {
   const writer = new AnalyticsWriter(env);
   if (advanced && !writer.write({ indexes: [agentId], blobs: ['', report.message.slice(0, 512), 'agent_report'], doubles: [
     report.observed_at, report.cpu.usage ?? -1, report.ram.used ?? -1, report.ram.total ?? -1,
@@ -41,10 +58,23 @@ export function writeAgentHistory(env: Env, agentId: string, report: ReportParam
     report.network.totalUp ?? -1, report.network.totalDown ?? -1, report.connections.tcp ?? -1,
     report.connections.udp ?? -1, report.process ?? -1, report.uptime ?? -1,
   ] })) console.warn(JSON.stringify({ event: 'agent_history_disabled', agent: agentId }));
-  for (const summary of inserted) {
-    if (!writer.write({ indexes: [agentId], blobs: ['', '', 'agent_summary'], doubles: SUMMARY_FIELDS.map(field => summary[field] ?? -1) })) {
-      console.warn(JSON.stringify({ event: 'agent_history_partial', agent: agentId }));
-      break;
+  const exported = new Map<number, number>();
+  try {
+    for (const summary of inserted) {
+      if (!writer.write({ indexes: [agentId], blobs: ['', '', 'agent_summary'], doubles: SUMMARY_FIELDS.map(field => summary[field] ?? -1) })) {
+        console.warn(JSON.stringify({ event: 'agent_history_partial', agent: agentId }));
+        break;
+      }
+      const bucket = Math.floor(summary.bucket_ts / 300) * 300;
+      exported.set(bucket, (exported.get(bucket) ?? 0) | (1 << ((summary.bucket_ts % 300) / 60)));
+    }
+  } finally {
+    if (exported.size) {
+      const db = getDB(env);
+      await db.commit([...exported].map(([bucket, mask]) => ({
+        sql: hostSQL(db, 'UPDATE machine_history SET analytics_mask=analytics_mask | ? WHERE agent_id=? AND bucket_ts=?'),
+        params: [mask, agentId, bucket],
+      })));
     }
   }
 }

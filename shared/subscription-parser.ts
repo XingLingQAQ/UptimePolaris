@@ -105,5 +105,5 @@ export function parseSubscriptionResponses(descriptor: SubscriptionDescriptor, r
   }
   const duplicates = new Set([...counts].filter(([, count]) => count > 1).map(([id]) => id));
   for (const id of duplicates) issues.push({ code: 'subscription_item_duplicate', path: descriptor.items.path, itemId: id });
-  return { items: items.filter(item => !duplicates.has(item.sourceItemId)), issues: issues.slice(0, 100), complete: !issues.some(issue => ['subscription_item_id_invalid', 'subscription_item_name_invalid', 'subscription_item_duplicate', 'subscription_mapping_failed'].includes(issue.code)) };
+  return { items: items.filter(item => !duplicates.has(item.sourceItemId)), issues: issues.slice(0, 100), complete: !issues.some(issue => ['subscription_item_id_invalid', 'subscription_item_name_invalid', 'subscription_item_duplicate', 'subscription_mapping_failed', 'subscription_join_ambiguous'].includes(issue.code)) };
 }

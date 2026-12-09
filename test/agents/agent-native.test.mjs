@@ -48,6 +48,7 @@ let tlsServer;
 let proxyServer;
 let workerOrigin;
 let proxyForwards = 0;
+let httpTargetRequests = 0;
 let exitCode = 1;
 
 function listen(server) {
@@ -90,6 +91,16 @@ function makePfx() {
 const harness = `
 import { api } from './backends/worker/src/api';
 import { runTick } from './backends/worker/src/lib/jobs/tick.ts';
+import { D1Adapter } from './backends/worker/src/lib/db/d1.ts';
+const commit = D1Adapter.prototype.commit;
+D1Adapter.prototype.commit = async function(statements) {
+  if (statements.some(statement => statement.sql.includes('INSERT INTO monitor_probe_samples'))) {
+    await this.execute('UPDATE native_fixture_state SET result_attempts = result_attempts + 1 WHERE id = 1');
+    const fault = await this.queryOne('SELECT reject_results FROM native_fixture_state WHERE id = 1');
+    if (fault?.reject_results) throw new Error('fixture result retry');
+  }
+  return commit.call(this, statements);
+};
 const workerErrors = [];
 const reportError = console.error.bind(console);
 console.error = (...args) => { workerErrors.push(args.join(' ')); reportError(...args); };
@@ -113,11 +124,6 @@ export default { async fetch(request, env, ctx) {
       return new Response('fixture upgrade blocked', { status: 503 });
     }
   }
-  if (url.pathname.includes('/results/') && request.method === 'POST') {
-    await env.DB.prepare('UPDATE native_fixture_state SET result_attempts = result_attempts + 1 WHERE id = 1').run();
-    const fault = await env.DB.prepare('SELECT reject_results FROM native_fixture_state WHERE id = 1').first();
-    if (fault?.reject_results) return new Response('fixture result retry', { status: 503 });
-  }
   if (url.pathname.includes('/push/') && request.method === 'POST') {
     await env.DB.prepare('UPDATE native_fixture_state SET push_attempts = push_attempts + 1 WHERE id = 1').run();
   }
@@ -125,14 +131,15 @@ export default { async fetch(request, env, ctx) {
     const db = env.DB;
     const agents = await db.prepare('SELECT id, token FROM agents').all();
     const live = await db.prepare('SELECT agent_id, reported_at, version, probe_capabilities, transport FROM machine_live').all();
-    const jobs = await db.prepare('SELECT run_id, monitor_id, state, observed_at, status, status_code, message, consumed_at, addons_json FROM agent_probe_jobs').all();
+    const jobs = await db.prepare('SELECT run_id, monitor_id, state FROM agent_probe_jobs').all();
+    const samples = await db.prepare('SELECT * FROM monitor_probe_samples').all();
     // Remote-command history, so the acceptance test can assert the real agent
     // executed what the Worker sent rather than only that it was queued.
     // 记录远程命令历史，验证实际 Agent 执行了 Worker 下发的命令，而非仅检查入队。
     const commands = await db.prepare('SELECT id, agent_id, action, state, ok, message, issued_by FROM agent_commands').all();
     const heartbeats = await db.prepare("SELECT json FROM live_state WHERE id = 'all'").first();
     const fixture = await db.prepare('SELECT result_attempts, reject_upgrade, upgrade_attempts, upgrade_blocked, push_attempts FROM native_fixture_state WHERE id = 1').first();
-    return Response.json({ agents: agents.results, live: live.results, jobs: jobs.results, commands: commands.results, heartbeats: heartbeats?.json ?? null, resultAttempts: fixture.result_attempts, upgradeFault: fixture.reject_upgrade, upgradeAttempts: fixture.upgrade_attempts, upgradeBlocked: fixture.upgrade_blocked, pushAttempts: fixture.push_attempts, workerErrors });
+    return Response.json({ agents: agents.results, live: live.results, jobs: jobs.results, samples: samples.results, commands: commands.results, heartbeats: heartbeats?.json ?? null, resultAttempts: fixture.result_attempts, upgradeFault: fixture.reject_upgrade, upgradeAttempts: fixture.upgrade_attempts, upgradeBlocked: fixture.upgrade_blocked, pushAttempts: fixture.push_attempts, workerErrors });
   }
   return api.fetch(request, env, ctx);
 } };
@@ -181,6 +188,7 @@ try {
   makePfx();
 
   statusServer = createHttpServer((req, res) => {
+    httpTargetRequests++;
     const code = req.url === '/down' ? 503 : 200;
     res.writeHead(code, { 'content-type': 'text/plain', 'content-length': 2 });
     res.end('ok');
@@ -319,40 +327,46 @@ try {
     console.log('PASS remote commands are gated at the API after disabling');
   }
 
-  const httpProbe = await createProbe('native HTTP UP', 'http', `http://127.0.0.1:${httpPort}/ok`);
+  const httpProbe = await createProbe('native HTTP loopback rejection', 'http', `http://127.0.0.1:${httpPort}/ok`);
   const tcpProbe = await createProbe('native TCP IPv4 fallback', 'tcp', `localhost:${tcpPort}`, { expect: 'native-tcp-ok' });
   const tlsProbe = await createProbe('native TLS rejection', 'http', `https://localhost:${tlsPort}/`, {}, { check_ssl: 1 });
 
   await setFault(origin, { results: true });
   await delay(60_100 - (Date.now() % 60_000));
   await request(origin, '/__tick', { method: 'POST' });
-  await waitFor('leased native probe jobs and failed result upload', () => state(origin), (current) =>
-    current.jobs.filter((job) => [httpProbe.id, tcpProbe.id, tlsProbe.id].includes(job.monitor_id) && job.state === 'leased').length === 3 && current.resultAttempts >= 1, 65_000);
+  await waitFor('failed direct native probe upload', () => state(origin), (current) => current.resultAttempts >= 1, 65_000);
   await setFault(origin, { results: false });
   const polled = await waitFor('native probe results', () => state(origin), (current) =>
-    current.jobs.filter((job) => [httpProbe.id, tcpProbe.id, tlsProbe.id].includes(job.monitor_id) && job.state === 'completed').length === 3, 20_000);
-  const completed = polled.jobs.filter((job) => [httpProbe.id, tcpProbe.id, tlsProbe.id].includes(job.monitor_id) && job.state === 'completed');
+    [httpProbe.id, tcpProbe.id, tlsProbe.id].every(id => current.samples.some(sample => sample.monitor_id === id)), 20_000);
+  const completed = [httpProbe.id, tcpProbe.id, tlsProbe.id].map(id => polled.samples.filter(sample => sample.monitor_id === id).sort((a, b) => b.observed_at - a.observed_at)[0]);
+  assert.equal(polled.jobs.filter(job => [httpProbe.id, tcpProbe.id, tlsProbe.id].includes(job.monitor_id)).length, 0, 'direct agents must not lease queue jobs');
   assert.equal(completed.length, 3);
-  assert.equal(completed.find((job) => job.monitor_id === httpProbe.id).status, 1);
+  const blockedHttp = completed.find((sample) => sample.monitor_id === httpProbe.id);
+  assert.equal(blockedHttp.status, 0, 'HTTP probes must reject loopback targets');
+  assert.equal(blockedHttp.status_code, 0);
+  assert.equal(blockedHttp.message, 'HTTP request failed');
+  assert.equal(httpTargetRequests, 0, 'the blocked HTTP target must not be contacted');
   assert.equal(completed.find((job) => job.monitor_id === tcpProbe.id).status, 1, 'localhost must fall through an unreachable IPv6 result to the IPv4 listener');
-  assert.equal(completed.find((job) => job.monitor_id === tlsProbe.id).status, 0, 'self-signed target TLS must fail with normal verification');
-  const ssl = JSON.parse(completed.find(job => job.monitor_id === tlsProbe.id).addons_json).ssl;
-  assert.equal(ssl.st, 2);
-  assert.equal(ssl.tls_valid, false);
-  assert.ok(ssl.days > 0, 'the real certificate expiry survives a trust failure');
-  assert(polled.resultAttempts >= 1, 'native result upload must reach the real HTTP result endpoint');
-  assert(polled.resultAttempts >= 4, 'failed HTTP result ACK must be retried before all three queued results are accepted');
-  console.log('PASS native HTTP/TCP/TLS jobs executed and failed result uploads replayed');
+  assert.equal(completed.find((job) => job.monitor_id === tlsProbe.id).status, 0, 'HTTPS probes must reject localhost targets');
+  assert(polled.resultAttempts >= 1, 'native direct results must reach the database write path');
+  assert(polled.resultAttempts >= 2, 'failed direct result upload must be retried');
+  console.log('PASS native HTTP/TCP/TLS direct probes executed and failed uploads replayed');
   await delay(60_100 - (Date.now() % 60_000));
   const tick = await request(origin, '/__tick', { method: 'POST' });
   assert.equal(tick.tick, 'completed', 'the next actual minute owns a fresh tick lease');
-  await waitFor('cron consumption', () => state(origin), (current) =>
-    current.jobs.filter((job) => [httpProbe.id, tcpProbe.id, tlsProbe.id].includes(job.monitor_id) && job.state === 'completed' && job.consumed_at != null).length === 3, 20_000);
+  await waitFor('cron consumption', () => state(origin), (current) => {
+    const live = JSON.parse(current.heartbeats ?? '{}');
+    return completed.every(sample => live[sample.monitor_id]?.source_last_observed_at >= sample.observed_at);
+  }, 20_000);
   const cronState = await state(origin);
   const entries = JSON.parse(cronState.heartbeats ?? '{}');
   assert.equal(entries[httpProbe.id]?.source_available, true);
   assert.equal(entries[tcpProbe.id]?.source_available, true);
   assert.equal(entries[tlsProbe.id]?.source_available, true);
+  const ssl = entries[tlsProbe.id]?.ssl;
+  assert.ok(ssl, 'direct TLS observations must preserve add-on readings');
+  assert.equal(ssl.st, 2);
+  assert.ok(ssl.days > 0, 'the real certificate expiry survives a trust failure');
   assert.equal(entries[tlsProbe.id]?.st, 2, 'the certificate trust warning is visible during primary failure confirmation');
   assert.equal(entries[tlsProbe.id]?.fails, 1, 'the primary failure still uses the existing confirmation counter');
   assert.equal(entries[tlsProbe.id]?.ssl.tls_valid, false);

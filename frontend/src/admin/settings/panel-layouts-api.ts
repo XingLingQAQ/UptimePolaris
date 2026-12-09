@@ -65,9 +65,8 @@ export async function savePanelLayout(
   panelKey: string,
   layout: PageLayoutConfig,
 ): Promise<PanelLayoutsResponse> {
-  const current = readLocalCache();
-  const merged: Record<string, PageLayoutConfig> = { ...current, [panelKey]: layout };
-  writeLocalCache(merged);
+  const { layouts: latest } = await readPanelLayouts();
+  const merged: Record<string, PageLayoutConfig> = { ...latest, [panelKey]: layout };
   try {
     const response = await requestJson<PanelLayoutsResponse>(PANEL_LAYOUTS_KEY, {
       method: 'PUT',
@@ -79,6 +78,7 @@ export async function savePanelLayout(
     return { layouts: nextLayouts };
   } catch (error) {
     if (error instanceof ApiError && (error.status === 404 || error.status === 405)) {
+      writeLocalCache(merged);
       await mutate(PANEL_LAYOUTS_KEY, { layouts: merged }, false);
       return { layouts: merged };
     }

@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -17,7 +18,7 @@ func subText(value any, limit int) any {
 	default:
 		return nil
 	}
-	runes := []rune(strings.TrimSpace(fmt.Sprint(value)))
+	runes := []rune(strings.TrimSpace(subscriptionScalarText(value)))
 	clean := make([]rune, 0, len(runes))
 	for _, character := range runes {
 		if character >= 32 && character != 127 {
@@ -31,6 +32,16 @@ func subText(value any, limit int) any {
 		return nil
 	}
 	return string(clean)
+}
+
+func subscriptionScalarText(value any) string {
+	if n, ok := value.(float64); ok && math.Abs(n) < 1e21 && (n == 0 || math.Abs(n) >= 1e-6) {
+		if n == 0 {
+			return "0"
+		}
+		return strconv.FormatFloat(n, 'f', -1, 64)
+	}
+	return fmt.Sprint(value)
 }
 
 func subRows(value any) []any {
@@ -103,7 +114,7 @@ func parseSubscriptionResponses(descriptor, responses Object, fetchedAt int64, c
 		if value, ok := rawID.(string); ok {
 			id = value
 		} else if value, ok := rawID.(float64); ok && math.Trunc(value) == value && math.Abs(value) <= 9007199254740991 {
-			id = fmt.Sprint(value)
+			id = subscriptionScalarText(value)
 		}
 		if id == "" || len(id) > 256 || strings.TrimSpace(id) != id || strings.IndexFunc(id, func(c rune) bool { return c < 32 || c == 127 }) >= 0 {
 			issue("item_id_invalid", str(itemsSpec, "path"), id)
@@ -123,11 +134,12 @@ func parseSubscriptionResponses(descriptor, responses Object, fetchedAt int64, c
 		} else if join != nil {
 			key := id
 			if join["itemPath"] != nil {
-				key = fmt.Sprint(subValue(match.value, str(join, "itemPath")))
+				key = subscriptionScalarText(subValue(match.value, str(join, "itemPath")))
 			}
 			values = joined[key]
 			if len(values) > 1 && observationSpec["mode"] == "snapshot" {
 				issue("join_ambiguous", str(itemsSpec, "path"), id)
+				complete = false
 				continue
 			}
 		} else if observationSpec["request"] == itemsSpec["request"] && observationSpec["path"] == nil {

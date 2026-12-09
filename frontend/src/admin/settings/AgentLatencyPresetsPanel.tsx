@@ -17,7 +17,7 @@ import {
   Switch,
 } from '@heroui/react';
 import { Info, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import useSWR from 'swr';
 import { useTranslations } from 'use-intl';
 import { latencyPresetsApi } from '../agents/api';
@@ -64,8 +64,29 @@ export function AgentLatencyPresetsPanel() {
   const [draft, setDraft] = useState<PresetDraft>(() => emptyPresetDraft());
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState('');
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyIds, setBusyIds] = useState<string[]>([]);
   const [pendingDelete, setPendingDelete] = useState<AgentLatencyPreset | null>(null);
+  const presetsRef = useRef<AgentLatencyPreset[]>(presets);
+  presetsRef.current = presets;
+  const mutationQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  const runSerializedSave = (
+    updater: (current: AgentLatencyPreset[]) => AgentLatencyPreset[],
+  ): Promise<AgentLatencyPreset[]> => {
+    const task = mutationQueueRef.current.then(async () => {
+      const nextList = updater(presetsRef.current);
+      const saved = await latencyPresetsApi.save(nextList);
+      presetsRef.current = saved;
+      await mutate(saved, { revalidate: false });
+      return saved;
+    });
+    mutationQueueRef.current = task.then(() => undefined, () => undefined);
+    return task;
+  };
+
+  const markBusy = (id: string) => setBusyIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+  const unmarkBusy = (id: string) => setBusyIds((prev) => prev.filter((item) => item !== id));
+  const isBusy = (id: string) => busyIds.includes(id);
 
   const openCreate = (seed?: PresetDraft) => {
     setEditing(null);
@@ -105,15 +126,15 @@ export function AgentLatencyPresetsPanel() {
       timeout_ms: Math.min(60000, Math.max(500, Math.round(draft.timeout_ms || 5000))),
       is_public: Boolean(draft.is_public),
     };
-    const nextList: AgentLatencyPreset[] = editing
-      ? presets.map((item) => (item.id === editing.id ? { ...normalized, id: editing.id } : item))
-      : [...presets, { ...normalized, id: createPresetId() }];
-
     setSaving(true);
     setFormError('');
     try {
-      const saved = await latencyPresetsApi.save(nextList);
-      await mutate(saved, { revalidate: false });
+      const targetId = editing?.id ?? null;
+      await runSerializedSave((current) =>
+        targetId
+          ? current.map((item) => (item.id === targetId ? { ...normalized, id: targetId } : item))
+          : [...current, { ...normalized, id: createPresetId() }],
+      );
       toast.success(t('latencyPresetSaved'));
       setModalOpen(false);
     } catch (e) {
@@ -124,31 +145,30 @@ export function AgentLatencyPresetsPanel() {
   };
 
   const togglePublic = async (preset: AgentLatencyPreset, is_public: boolean) => {
-    setBusyId(preset.id);
+    markBusy(preset.id);
     try {
-      const nextList = presets.map((item) => (item.id === preset.id ? { ...item, is_public } : item));
-      const saved = await latencyPresetsApi.save(nextList);
-      await mutate(saved, { revalidate: false });
+      await runSerializedSave((current) =>
+        current.map((item) => (item.id === preset.id ? { ...item, is_public } : item)),
+      );
     } catch (e) {
       toast.error(apiErrorMessage(e));
     } finally {
-      setBusyId(null);
+      unmarkBusy(preset.id);
     }
   };
 
   const confirmDelete = async () => {
     if (!pendingDelete) return;
-    setBusyId(pendingDelete.id);
+    const targetId = pendingDelete.id;
+    markBusy(targetId);
     try {
-      const nextList = presets.filter((item) => item.id !== pendingDelete.id);
-      const saved = await latencyPresetsApi.save(nextList);
-      await mutate(saved, { revalidate: false });
+      await runSerializedSave((current) => current.filter((item) => item.id !== targetId));
       toast.success(t('latencyPresetDeleted'));
       setPendingDelete(null);
     } catch (e) {
       toast.error(apiErrorMessage(e));
     } finally {
-      setBusyId(null);
+      unmarkBusy(targetId);
     }
   };
 
@@ -171,13 +191,14 @@ export function AgentLatencyPresetsPanel() {
               size="sm"
               variant="flat"
               className="h-7 px-2.5 text-[11.5px]"
+              isDisabled={isLoading}
               onPress={() => openCreate(preset)}
             >
               {preset.name} ({preset.host}{preset.port ? `:${preset.port}` : ''})
             </Button>
           ))}
         </div>
-        <Button size="sm" color="primary" startContent={<Plus size={14} />} onPress={() => openCreate()}>
+        <Button size="sm" color="primary" startContent={<Plus size={14} />} isDisabled={isLoading} onPress={() => openCreate()}>
           {t('latencyPresetAdd')}
         </Button>
       </div>
@@ -233,7 +254,7 @@ export function AgentLatencyPresetsPanel() {
                       size="sm"
                       aria-label={t('latencyColDefaultPublic')}
                       isSelected={preset.is_public}
-                      isDisabled={busyId === preset.id}
+                      isDisabled={isBusy(preset.id)}
                       onValueChange={(value) => void togglePublic(preset, value)}
                     />
                   </td>
@@ -244,7 +265,7 @@ export function AgentLatencyPresetsPanel() {
                         size="sm"
                         variant="light"
                         aria-label={adminT('action.edit')}
-                        isDisabled={busyId === preset.id}
+                        isDisabled={isBusy(preset.id)}
                         onPress={() => openEdit(preset)}
                       >
                         <Pencil size={14} />
@@ -255,7 +276,7 @@ export function AgentLatencyPresetsPanel() {
                         variant="light"
                         color="danger"
                         aria-label={adminT('action.delete')}
-                        isDisabled={busyId === preset.id}
+                        isDisabled={isBusy(preset.id)}
                         onPress={() => setPendingDelete(preset)}
                       >
                         <Trash2 size={14} />
@@ -381,7 +402,7 @@ export function AgentLatencyPresetsPanel() {
       </Modal>
 
       {/* Delete confirmation modal */}
-      <Modal isOpen={pendingDelete !== null} onClose={() => !busyId && setPendingDelete(null)} size="sm">
+      <Modal isOpen={pendingDelete !== null} onClose={() => !(pendingDelete && isBusy(pendingDelete.id)) && setPendingDelete(null)} size="sm">
         <ModalContent>
           <ModalHeader>{t('latencyPresetDeleteTitle')}</ModalHeader>
           <ModalBody>
@@ -390,10 +411,10 @@ export function AgentLatencyPresetsPanel() {
             </p>
           </ModalBody>
           <ModalFooter>
-            <Button variant="light" isDisabled={Boolean(busyId)} onPress={() => setPendingDelete(null)}>
+            <Button variant="light" isDisabled={Boolean(pendingDelete && isBusy(pendingDelete.id))} onPress={() => setPendingDelete(null)}>
               {adminT('action.cancel')}
             </Button>
-            <Button color="danger" isLoading={Boolean(busyId)} onPress={() => void confirmDelete()}>
+            <Button color="danger" isLoading={Boolean(pendingDelete && isBusy(pendingDelete.id))} onPress={() => void confirmDelete()}>
               {adminT('action.delete')}
             </Button>
           </ModalFooter>

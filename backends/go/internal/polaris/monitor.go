@@ -936,7 +936,11 @@ func (a *App) persistCheck(ctx context.Context, m Object, primary CheckResult, a
 		}
 		live["ts"], live["v"], live["code"], live["msg"], live["prev_st"] = observedAt, value, primary.StatusCode, message, settledMonitorStatus(previous)
 		if consensus := object(m["_consensus"]); consensus != nil {
-			live["consensus_round"], live["consensus_version"] = consensus["round"], consensus["version"]
+			if boolean(consensus["available"]) {
+				live["consensus_round"], live["consensus_version"] = consensus["round"], consensus["version"]
+			} else if previous["consensus_round"] != nil {
+				live["consensus_round"], live["consensus_version"] = previous["consensus_round"], previous["consensus_version"]
+			}
 			live["source_available"], live["v"] = consensus["available"], consensus["latency_ms"]
 			value = consensus["latency_ms"]
 		}
@@ -964,7 +968,7 @@ func (a *App) persistCheck(ctx context.Context, m Object, primary CheckResult, a
 		alertPending := boolean(previous["alert_pending"])
 		if status == 1 {
 			delete(live, "last_alert_at")
-			if alertPending {
+			if alertPending && previous["last_alert_at"] == nil {
 				wantNotify = false
 			}
 		} else if suppressed {
@@ -1006,7 +1010,7 @@ func (a *App) persistCheck(ctx context.Context, m Object, primary CheckResult, a
 			if e != nil {
 				return e
 			}
-			ev := Object{"id": eid, "monitor_id": id, "monitor_name": current["name"], "from_status": nil, "to_status": status, "message": message, "created_at": now}
+			ev := Object{"id": eid, "monitor_id": id, "monitor_name": current["name"], "from_status": nil, "status": status, "message": message, "created_at": now}
 			if previous != nil {
 				ev["from_status"] = old
 			}

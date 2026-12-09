@@ -353,7 +353,7 @@ func TestDirectMonitorProbeAPI(t *testing.T) {
 	if accepted != 1 || duplicate != 1 {
 		t.Fatal("concurrent duplicates", accepted, duplicate)
 	}
-	stored := load("probe_sample", fmt.Sprintf("%s:%s:%d", str(single, "id"), id, slot))
+	stored := load("probe_sample", fmt.Sprintf("%s:%s:%d:%s", str(single, "id"), id, slot, str(sample, "source_version")))
 	if str(stored, "node_id") != id || integer(stored, "status") != 1 || number(stored["latency_ms"]) != 12.5 {
 		t.Fatal(stored)
 	}

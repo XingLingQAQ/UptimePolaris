@@ -403,13 +403,21 @@ export async function latestAgentProbeObservation(env: Env, monitor: Monitor, af
   const version = await sourceVersion(monitor, source);
   const db = getDB(env);
   if (await usesDirectMonitorProbes(env, source.agent_id)) {
-    const row = await db.queryOne<{ scheduled_at: number; observed_at: number; status: Status; latency_ms: number }>(
+    const row = await db.queryOne<{ scheduled_at: number; observed_at: number; status: Status; latency_ms: number; status_code: number; message: string; steps_json: string; days_left: number | null; records_json: string; addons_json: string }>(
       db.type === 'postgres'
-        ? 'SELECT scheduled_at,observed_at,status,latency_ms FROM monitor_probe_samples WHERE monitor_id=$1 AND node_id=$2 AND scheduled_at>=$3 AND source_version=$4 AND observed_at>$5 AND observed_at>=$6 ORDER BY scheduled_at DESC LIMIT 1'
-        : 'SELECT scheduled_at,observed_at,status,latency_ms FROM monitor_probe_samples WHERE monitor_id=? AND node_id=? AND scheduled_at>=? AND source_version=? AND observed_at>? AND observed_at>=? ORDER BY scheduled_at DESC LIMIT 1',
+        ? 'SELECT scheduled_at,observed_at,status,latency_ms,status_code,message,steps_json,days_left,records_json,addons_json FROM monitor_probe_samples WHERE monitor_id=$1 AND node_id=$2 AND scheduled_at>=$3 AND source_version=$4 AND observed_at>$5 AND observed_at>=$6 ORDER BY scheduled_at DESC LIMIT 1'
+        : 'SELECT scheduled_at,observed_at,status,latency_ms,status_code,message,steps_json,days_left,records_json,addons_json FROM monitor_probe_samples WHERE monitor_id=? AND node_id=? AND scheduled_at>=? AND source_version=? AND observed_at>? AND observed_at>=? ORDER BY scheduled_at DESC LIMIT 1',
       [monitor.id, source.agent_id, now - monitor.interval_sec - Math.ceil(monitor.timeout_ms / 1000) - 120, version, after, now - monitor.interval_sec]);
-    return row ? { addons: {}, runId: `${monitor.id}:${source.agent_id}:${row.scheduled_at}`, observedAt: Number(row.observed_at),
-      status: Number(row.status) as Status, latencyMs: Number(row.latency_ms), statusCode: 0, message: '' } : null;
+    if (!row) return null;
+    const incoming = JSON.parse(row.addons_json);
+    const requested = probeAddonRequest(monitor, source.agent_id, undefined, now);
+    for (const key of Object.keys(requested) as (keyof typeof requested)[]) if (!incoming[key]) delete requested[key];
+    const addons = parseProbeAddons(incoming, requested, source.agent_id, Number(row.scheduled_at), now)!;
+    const savedSsl = reuseAgentSsl(monitor, source.agent_id, previousSsl, now);
+    if (!addons.ssl && savedSsl) addons.ssl = savedSsl;
+    return { addons, runId: `${monitor.id}:${source.agent_id}:${row.scheduled_at}:${version}`, observedAt: Number(row.observed_at),
+      status: Number(row.status) as Status, latencyMs: Number(row.latency_ms), statusCode: Number(row.status_code), message: row.message,
+      steps: JSON.parse(row.steps_json) ?? undefined, daysLeft: row.days_left ?? undefined, records: JSON.parse(row.records_json) ?? undefined };
   }
   const row = await db.queryOne<Record<string, unknown>>(
     db.type === 'postgres'

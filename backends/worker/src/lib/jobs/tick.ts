@@ -342,7 +342,7 @@ export async function runClaimedTick(env: Env, now: number, tickOwner: string, e
     const available = probeAgentAvailable(probeAgents, source, monitor.type as ActiveProbeType, now, { ssl: Boolean(monitor.check_ssl), domain: Boolean(monitor.check_domain), dns: Boolean(monitor.check_dns) });
     sourceAvailability.set(monitor.id, available);
     if (available && due.includes(monitor)) {
-      agentProbeResults.set(monitor.id, await latestAgentProbeObservation(env, monitor, live[monitor.id]?.ts ?? 0, now, live[monitor.id]?.ssl));
+      agentProbeResults.set(monitor.id, await latestAgentProbeObservation(env, monitor, live[monitor.id]?.source_last_observed_at ?? 0, now, live[monitor.id]?.ssl));
     }
   }
   const probeDue = candidateProbes.filter((monitor) => multiProbeOptions(monitor) || monitorProbeSource(monitor).type === 'worker' || (agentProbeResults.has(monitor.id) && agentProbeResults.get(monitor.id) !== null));
@@ -593,8 +593,13 @@ export async function runClaimedTick(env: Env, now: number, tickOwner: string, e
       observationFresh: primary.status === DOWN || pushObservedAt === undefined || pushObservedAt > (live[m.id]?.alert_observed_at ?? 0),
     });
     if (consensus) {
-      entry.consensus_round = consensus.round;
-      entry.consensus_version = consensus.version;
+      if (consensus.valid_nodes > 0) {
+        entry.consensus_round = consensus.round;
+        entry.consensus_version = consensus.version;
+      } else if (live[m.id]?.consensus_round !== undefined) {
+        entry.consensus_round = live[m.id].consensus_round;
+        entry.consensus_version = live[m.id].consensus_version;
+      }
       entry.source_available = consensus.valid_nodes > 0;
       entry.v = consensus.latency_ms;
       heartbeat.ms = consensus.latency_ms;
@@ -902,7 +907,7 @@ export function applyMaintenanceToAlerts(
   now: number,
   dependencies: Monitor[] = monitors,
 ): NotifyEvent[] {
-  const notifications = events.filter((event) => !(previous[event.monitorId!]?.alert_pending && event.status === UP));
+  const notifications = events.filter((event) => !(previous[event.monitorId!]?.alert_pending && previous[event.monitorId!]?.last_alert_at === undefined && event.status === UP));
   const notified = new Set(notifications.map((event) => event.monitorId));
   const byId = new Map([...dependencies, ...monitors].map(m => [m.id, m]));
   const blocked = new Set(monitors.filter(m => monitorParentSuppressesAlerts(m, byId, previous, next)).map(m => m.id));

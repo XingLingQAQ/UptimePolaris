@@ -180,7 +180,7 @@ func validFrame(frame Object) bool {
 					if !validNullableMetric(row, k) {
 						return false
 					}
-				} else if !validNumber(row[k]) {
+				} else if key == "network" && !hostNumeric(row[k], 0, math.MaxUint64, false) || !validNumber(row[k]) {
 					return false
 				}
 			}

@@ -141,11 +141,11 @@ func (a *App) checkHostAlerts(ctx context.Context, now int64) error {
 			}
 			for _, alert := range alerts {
 				key := str(agent, "id") + ":" + str(alert, "key")
-				existing, err := t.get("agent_host_alert", key)
+				claimed, err := t.insert("agent_host_alert", key, Object{"id": key, "agent_id": agent["id"], "event_key": alert["key"], "created_at": now})
 				if err != nil {
 					return err
 				}
-				if existing != nil {
+				if !claimed {
 					continue
 				}
 				event := Object{"agentId": agent["id"], "eventKind": "agent_resource", "eventKey": alert["key"], "monitorName": agent["name"], "monitorTarget": agent["name"], "monitorType": "agent", "status": 2, "message": alert["message"], "at": now, "groupId": agent["group_id"]}
@@ -164,8 +164,8 @@ func (a *App) checkHostAlerts(ctx context.Context, now int64) error {
 					}
 					queued = true
 				}
-				if queued {
-					if err = t.put("agent_host_alert", key, Object{"id": key, "agent_id": agent["id"], "event_key": alert["key"], "created_at": now}); err != nil {
+				if !queued {
+					if err = t.remove("agent_host_alert", key); err != nil {
 						return err
 					}
 				}

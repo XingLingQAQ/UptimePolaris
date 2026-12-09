@@ -32,6 +32,8 @@ try {
   const env = { UPTIME: { writeDataPoint: point => points.push(point) }, db: {
     type: 'd1',
     queryOne: async (sql, params) => db.prepare(sql).get(...params) ?? null,
+    query: async (sql, params) => db.prepare(sql).all(...params),
+    execute: async (sql, params) => ({ rowsAffected: db.prepare(sql).run(...params).changes }),
     commit: async (writes) => {
       db.exec('BEGIN');
       try {
@@ -87,6 +89,22 @@ try {
   assert.deepEqual(await dispatchRpc(env, monitor, fullReport), { ack: true, ignored: false });
   assert.equal(points.length - beforeBatch, 33);
   assert.ok(points.slice(beforeBatch).every(point => point.doubles.length <= 20 && point.blobs.length <= 20));
+  const retryReport = report(now + 3, [summary(now - 3000)]);
+  env.UPTIME.writeDataPoint = point => {
+    if (point.blobs[2] === 'agent_summary') throw new Error('analytics unavailable');
+    points.push(point);
+  };
+  await assert.rejects(dispatchRpc(env, monitor, retryReport), /analytics unavailable/);
+  const storedBeforeRetry = db.prepare('SELECT * FROM machine_history WHERE agent_id=? AND bucket_ts=?').get(monitor.id, Math.floor((now - 3000) / 300) * 300);
+  assert.equal(storedBeforeRetry.analytics_mask, 0);
+  env.UPTIME.writeDataPoint = point => points.push(point);
+  const pointsBeforeRetry = points.length;
+  assert.deepEqual(await dispatchRpc(env, monitor, retryReport), { ack: true, ignored: false });
+  assert.equal(points.length - pointsBeforeRetry, 1, 'retry exports the persisted minute without double-counting it');
+  const storedAfterRetry = db.prepare('SELECT * FROM machine_history WHERE agent_id=? AND bucket_ts=?').get(monitor.id, storedBeforeRetry.bucket_ts);
+  assert.deepEqual({ ...storedAfterRetry, analytics_mask: 0 }, { ...storedBeforeRetry });
+  assert.deepEqual(await dispatchRpc(env, monitor, retryReport), { ack: true, ignored: true });
+
   const basic = { method: 'basicReport', params: { kernel: 'fixture-kernel', mem_total: 1024, version: '0.1.0', transport: 'ws', report_interval_secs: 60, capabilities: [], name: 'fixture', os: 'Windows 11', arch: 'x86_64', cpu_model: 'fixture', cpu_cores: 2 } };
   await dispatchRpc(env, monitor, basic);
   const identity = () => ({ ...db.prepare('SELECT region,public_ip,public_ipv6 FROM machine_live WHERE agent_id=?').get(monitor.id) });

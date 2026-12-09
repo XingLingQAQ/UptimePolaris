@@ -2,6 +2,8 @@ DROP INDEX IF EXISTS idx_agent_latency_samples_retention;
 DROP INDEX IF EXISTS idx_monitor_probe_samples_time;
 DROP INDEX IF EXISTS idx_agent_probe_jobs_deadline;
 
+LOCK TABLE machine_history IN ACCESS EXCLUSIVE MODE;
+
 CREATE TABLE machine_history_5m (
   agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
   bucket_ts BIGINT NOT NULL,

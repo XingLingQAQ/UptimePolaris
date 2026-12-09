@@ -208,6 +208,57 @@ try {
   }
   for (const endpoint of ['/api/public/agent/probe-results/bad', '/api/public/agent/push/bad']) await request(endpoint, 'POST', frame([sample]), 401);
   await request('/api/public/agent/config/bad', 'GET', undefined, 401);
+  await clock(fixture.now);
+  const newTarget = (await request(configPath)).monitor_targets.find(target => target.monitor_id === single.id);
+  const revised = { ...sample, source_version: newTarget.source_version, status_code: 201, message: 'new configuration' };
+  assert.equal((await request(path, 'POST', { samples: [revised] })).accepted, 1, 'new version in the same slot is not a duplicate');
+  assert.equal((await request(path, 'POST', { samples: [revised] })).duplicate, 1);
+  assert.equal((await request(observationPath)).observation.message, revised.message);
+  assert.equal((await request(observationPath)).observation.statusCode, 201);
+
+  for (const node of [agent, second]) await report(node, [...caps, 'probe_ssl', 'probe_domain', 'probe_dns', 'probe_tls', 'probe_http_chain']);
+  const details = [
+    { type: 'http', target: 'https://example.test', check_ssl: 1, check_domain: 1, check_dns: 1, result: { status: 0, addons: {
+      ssl: { status: 2, message: 'untrusted', observed_at: fixture.now, tls_valid: false, days_left: 2 },
+      domain: { status: 1, message: 'registered', observed_at: fixture.now, days_left: 300 },
+      dns: { status: 1, message: 'resolved', observed_at: fixture.now, records: ['192.0.2.1'], rcode: 'NOERROR' },
+    } } },
+    { type: 'tls', target: 'example.test:443', result: { days_left: 42 } },
+    { type: 'dns', target: 'example.test', result: { records: ['192.0.2.2'] } },
+    { type: 'http_chain', target: JSON.parse(readFileSync('test/fixtures/agent-probe-capabilities.json', 'utf8')).find(f => f.type === 'http_chain').target, options: JSON.parse(readFileSync('test/fixtures/agent-probe-capabilities.json', 'utf8')).find(f => f.type === 'http_chain').options,
+      result: { steps: [{ index: 1, name: 'first', ok: true, statusCode: 201, latencyMs: 3, message: 'created' }] } },
+  ];
+  for (const detail of details) {
+    const monitor = await request('/api/monitors', 'POST', { name: detail.type, type: detail.type, target: detail.target, interval_sec: 60,
+      check_ssl: detail.check_ssl ?? 0, check_domain: detail.check_domain ?? 0, check_dns: detail.check_dns ?? 0,
+      options_json: { ...detail.options, check_source: { type: 'agent', agent_id: agent.id } } }, 201);
+    const target = (await request(configPath)).monitor_targets.find(target => target.monitor_id === monitor.id);
+    const input = { ...sample, monitor_id: monitor.id, source_version: target.source_version, status_code: 201, message: 'probe detail', ...detail.result };
+    assert.equal((await request(path, 'POST', { samples: [input] })).accepted, 1);
+    const stored = await db.prepare('SELECT * FROM monitor_probe_samples WHERE monitor_id=?').bind(monitor.id).first();
+    const read = await request(`/__observation?id=${monitor.id}&agent=${agent.id}`);
+    const observation = read.observation;
+    const multiple = await request('/api/monitors', 'POST', { name: detail.type, type: detail.type, target: detail.target, interval_sec: 60,
+      check_ssl: detail.check_ssl ?? 0, check_domain: detail.check_domain ?? 0, check_dns: detail.check_dns ?? 0,
+      options_json: { ...detail.options, check_sources: [agent, second].map(node => ({ type: 'agent', agent_id: node.id })), check_consensus: 'any_down' } }, 201);
+    const multiTarget = (await request(configPath)).monitor_targets.find(target => target.monitor_id === multiple.id);
+    assert.equal((await request(path, 'POST', { samples: [{ ...input, monitor_id: multiple.id, source_version: multiTarget.source_version }] })).accepted, 1);
+    const node = (await request(`/api/monitors/${multiple.id}`)).probe_nodes.find(node => node.node_id === agent.id);
+    assert.equal(stored.status_code, 201);
+    assert.equal(stored.message, input.message);
+    assert.equal(observation.statusCode, 201);
+    assert.equal(observation.message, input.message);
+    if (input.steps) { assert.deepEqual(JSON.parse(stored.steps_json), input.steps); assert.deepEqual(observation.steps, input.steps); assert.deepEqual(node.steps, input.steps); }
+    if (input.days_left !== undefined) { assert.equal(stored.days_left, input.days_left); assert.equal(observation.daysLeft, input.days_left); assert.equal(node.daysLeft, input.days_left); }
+    if (input.records) { assert.deepEqual(JSON.parse(stored.records_json), input.records); assert.deepEqual(observation.records, input.records); assert.deepEqual(node.records, input.records); }
+    if (input.addons) {
+      assert.deepEqual(JSON.parse(stored.addons_json), input.addons);
+      assert.equal(observation.addons.ssl.tls_valid, false);
+      assert.equal(observation.addons.ssl.days, 2);
+      assert.equal(observation.addons.domain.days, 300);
+      assert.deepEqual(observation.addons.dns.records, ['192.0.2.1']);
+    }
+  }
   ws.close();
   console.log('PASS direct monitor probes: shared contract, config/ETag, all transports, atomic/idempotent inserts, indexed observations, consensus, legacy queue');
 } finally { await mf.dispose(); }

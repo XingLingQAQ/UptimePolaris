@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -14,6 +15,9 @@ import (
 
 const directLatencyCapability = "direct_latency_v1"
 const maxDirectLatencySamples = 64
+const maxDirectLatencyMs = 3600000
+
+var directLatencyVersionPattern = regexp.MustCompile(`^[a-f0-9]{16}$`)
 
 // Match JavaScript String.trim for the shared wire validation.
 func directLatencyNonblank(value string) bool {
@@ -31,11 +35,11 @@ func validDirectLatencySamples(input Object, now int64) bool {
 		sample := object(value)
 		observed := number(sample["observed_at"])
 		success, ok := sample["success"].(bool)
-		if !directLatencyNonblank(str(sample, "target_id")) || !validNumber(sample["observed_at"]) || observed != math.Trunc(observed) || observed < float64(now-600) || observed > float64(now+15) || !ok {
+		if !directLatencyNonblank(str(sample, "target_id")) || !directLatencyVersionPattern.MatchString(str(sample, "target_version")) || !validNumber(sample["observed_at"]) || observed != math.Trunc(observed) || observed < float64(now-600) || observed > float64(now+15) || !ok {
 			return false
 		}
 		if success {
-			if !validNumber(sample["latency_ms"]) || number(sample["latency_ms"]) < 0 || sample["error"] != nil {
+			if !validNumber(sample["latency_ms"]) || number(sample["latency_ms"]) < 0 || number(sample["latency_ms"]) > maxDirectLatencyMs || sample["error"] != nil {
 				return false
 			}
 		} else {
@@ -56,13 +60,26 @@ func validDirectLatencySamples(input Object, now int64) bool {
 func directLatencyTargetsVersion(targets []Object) string {
 	var canonical strings.Builder
 	for _, target := range targets {
-		for _, key := range []string{"id", "protocol", "host", "port", "target", "interval_seconds", "timeout_ms"} {
+		for _, key := range []string{"id", "target_version", "protocol", "host", "port", "target", "interval_seconds", "timeout_ms"} {
 			value := ""
 			if target[key] != nil {
 				value = fmt.Sprint(target[key])
 			}
 			fmt.Fprintf(&canonical, "%d:%s", len(value), value)
 		}
+	}
+	digest := sha256.Sum256([]byte(canonical.String()))
+	return fmt.Sprintf("%x", digest[:8])
+}
+
+func directLatencyTargetVersion(target Object) string {
+	var canonical strings.Builder
+	for _, key := range []string{"id", "protocol", "host", "port", "interval_seconds", "timeout_ms", "updated_at"} {
+		value := ""
+		if target[key] != nil {
+			value = fmt.Sprint(target[key])
+		}
+		fmt.Fprintf(&canonical, "%d:%s", len(value), value)
 	}
 	digest := sha256.Sum256([]byte(canonical.String()))
 	return fmt.Sprintf("%x", digest[:8])
@@ -80,7 +97,7 @@ func (a *App) agentLatencyConfig(ctx context.Context, agent Object, capabilities
 				continue
 			}
 			row := project(target, []string{"id", "protocol", "host", "port", "interval_seconds", "timeout_ms"})
-			row["target"] = latencyAddress(target)
+			row["target"], row["target_version"] = latencyAddress(target), directLatencyTargetVersion(target)
 			targets = append(targets, row)
 		}
 	}
@@ -131,7 +148,7 @@ func (a *App) submitDirectLatencyResults(ctx context.Context, agent, input Objec
 		if !validDirectLatencySamples(input, now) {
 			return failure("latency_results_invalid", 400)
 		}
-		live, err := t.get("machine", str(agent, "id"))
+		live, err := t.getForUpdate("machine", str(agent, "id"))
 		if err != nil {
 			return err
 		}
@@ -155,7 +172,7 @@ func (a *App) submitDirectLatencyResults(ctx context.Context, agent, input Objec
 		if err != nil {
 			return err
 		}
-		if len(targets) != len(ids) {
+		if !contains(stringsOf(live["capabilities"]), directLatencyCapability) || len(targets) != len(ids) {
 			return failure("latency_target_forbidden", 403)
 		}
 		for _, target := range targets {
@@ -163,10 +180,17 @@ func (a *App) submitDirectLatencyResults(ctx context.Context, agent, input Objec
 				return failure("latency_target_forbidden", 403)
 			}
 		}
+		versions := map[string]string{}
+		for _, target := range targets {
+			versions[str(target, "id")] = directLatencyTargetVersion(target)
+		}
 		for _, value := range samples {
 			sample := object(value)
-			id := fmt.Sprintf("direct:%s:%s:%d", str(sample, "target_id"), str(agent, "id"), integer(sample, "observed_at"))
-			result, err := t.tx.ExecContext(ctx, t.store.query("INSERT INTO agent_latency_samples(id,target_id,agent_id,latency_ms,success,error,checked_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING"), id, sample["target_id"], agent["id"], sample["latency_ms"], boolInt(boolean(sample["success"])), sample["error"], hostISO(integer(sample, "observed_at")))
+			if str(sample, "target_version") != versions[str(sample, "target_id")] {
+				return failure("latency_target_stale", 409)
+			}
+			id := fmt.Sprintf("direct:%s:%s:%d:%s", str(sample, "target_id"), str(agent, "id"), integer(sample, "observed_at"), str(sample, "target_version"))
+			result, err := t.tx.ExecContext(ctx, t.store.query("INSERT INTO agent_latency_samples(id,target_id,agent_id,latency_ms,success,error,checked_at,target_version) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING"), id, sample["target_id"], agent["id"], sample["latency_ms"], boolInt(boolean(sample["success"])), sample["error"], hostISO(integer(sample, "observed_at")), sample["target_version"])
 			if err != nil {
 				return err
 			}

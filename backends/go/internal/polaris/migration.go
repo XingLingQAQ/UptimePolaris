@@ -23,7 +23,7 @@ type migrationTable struct {
 // Copy business documents, readings, and numbering without inheriting the source process's scheduling leases.
 var migrationColumns = map[string][]string{
 	"agent_latency_targets": strings.Split(latencyColumns, ","),
-	"agent_latency_samples": {"id", "target_id", "agent_id", "latency_ms", "success", "error", "checked_at"},
+	"agent_latency_samples": {"id", "target_id", "agent_id", "latency_ms", "success", "error", "checked_at", "target_version"},
 	"incidents":             {"id", "title", "status", "impact", "is_public", "monitor_ids", "created_at", "updated_at", "resolved_at"},
 	"incident_updates":      {"id", "incident_id", "status", "message", "created_at"},
 	"polaris_documents":     {"kind", "id", "data", "updated_at"},

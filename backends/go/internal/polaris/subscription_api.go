@@ -7,11 +7,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 func subscriptionText(value any, limit int) (string, error) {
 	text, ok := value.(string)
-	if !ok || strings.TrimSpace(text) == "" || len(text) > limit || strings.ContainsAny(text, "\r\n\x00") {
+	if !ok || strings.TrimSpace(text) == "" || len(utf16.Encode([]rune(text))) > limit || strings.ContainsAny(text, "\r\n\x00") {
 		return "", failure("invalid_request", 400)
 	}
 	return strings.TrimSpace(text), nil

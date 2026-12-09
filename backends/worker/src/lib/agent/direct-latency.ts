@@ -1,5 +1,5 @@
 import type { Context } from 'hono';
-import { latencyETagMatches, latencyTargetsVersion, parseDirectLatencySamples, type DirectLatencyTarget, type LatencyResults, type LatencyTargetsConfig } from '../../../../../shared/agent-latency';
+import { DIRECT_LATENCY_CAPABILITY, latencyETagMatches, latencyTargetVersion, latencyTargetsVersion, parseDirectLatencySamples, type DirectLatencyTarget, type LatencyResults, type LatencyTargetsConfig } from '../../../../../shared/agent-latency';
 import type { Agent, Env } from '../../types';
 import { parseOptions } from '../../types';
 import { getDB } from '../db/factory';
@@ -8,9 +8,9 @@ import { latencyTarget, loadLatencyTargets } from './latency';
 import { findAgentByToken } from './registry';
 
 export class LatencyRequestError extends Error {
-  constructor(message: string, readonly status: 400 | 401 | 403) { super(message); }
+  constructor(message: string, readonly status: 400 | 401 | 403 | 409) { super(message); }
   rpc() {
-    return { code: this.status === 400 ? -32602 : this.status === 401 ? -32001 : -32003, message: this.message, data: { status: this.status } };
+    return { code: this.status === 400 ? -32602 : this.status === 401 ? -32001 : this.status === 409 ? -32009 : -32003, message: this.message, data: { status: this.status } };
   }
 }
 
@@ -25,7 +25,7 @@ export async function agentLatencyConfig(env: Env, agent: Agent, capabilities: s
   if (agent.active && parseOptions<{ probe_enabled?: boolean }>(agent.options_json).probe_enabled !== false) {
     for (const target of await loadLatencyTargets(env)) {
       if (!target.enabled || target.agent_ids.length && !target.agent_ids.includes(agent.id) || !capabilities.includes(`probe_${target.protocol}`)) continue;
-      targets.push({ id: target.id, protocol: target.protocol, host: target.host, port: target.port,
+      targets.push({ id: target.id, target_version: await latencyTargetVersion(target), protocol: target.protocol, host: target.host, port: target.port,
         target: target.protocol === 'icmp' ? target.host : `${target.host.includes(':') ? `[${target.host}]` : target.host}:${target.port}`,
         interval_seconds: target.interval_seconds, timeout_ms: target.timeout_ms });
     }
@@ -54,14 +54,37 @@ export async function submitDirectLatencyResults(env: Env, agent: Agent, input: 
   if (!samples) throw new LatencyRequestError('latency_results_invalid', 400);
   const capabilities: string[] = JSON.parse(current.probe_capabilities ?? '[]');
   const ids = [...new Set(samples.map(sample => sample.target_id))];
-  const targets = (await db.query<Record<string, unknown>>(hostSQL(db,
-    `SELECT * FROM agent_latency_targets WHERE id IN (${ids.map(() => '?').join(',')})`), ids)).map(latencyTarget);
-  if (targets.length !== ids.length || targets.some(target => !target.enabled || target.agent_ids.length > 0 && !target.agent_ids.includes(agent.id) || !capabilities.includes(`probe_${target.protocol}`))) {
+  const targetRows = await db.query<Record<string, unknown>>(hostSQL(db,
+    `SELECT * FROM agent_latency_targets WHERE id IN (${ids.map(() => '?').join(',')})`), ids);
+  const targets = targetRows.map(latencyTarget);
+  if (!capabilities.includes(DIRECT_LATENCY_CAPABILITY) || targets.length !== ids.length || targets.some(target => !target.enabled || target.agent_ids.length > 0 && !target.agent_ids.includes(agent.id) || !capabilities.includes(`probe_${target.protocol}`))) {
     throw new LatencyRequestError('latency_target_forbidden', 403);
   }
-  const counts = await db.commit(samples.map(sample => ({ sql: hostSQL(db,
-    'INSERT INTO agent_latency_samples(id,target_id,agent_id,latency_ms,success,error,checked_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING'),
-  params: [`direct:${sample.target_id}:${agent.id}:${sample.observed_at}`, sample.target_id, agent.id, sample.latency_ms, Number(sample.success), sample.error, new Date(sample.observed_at * 1000).toISOString()] })));
+  const versions = new Map(await Promise.all(targets.map(async target => [target.id, await latencyTargetVersion(target)] as const)));
+  if (samples.some(sample => sample.target_version !== versions.get(sample.target_id))) throw new LatencyRequestError('latency_target_stale', 409);
+  const writes = samples.map(sample => {
+    const target = targets.find(target => target.id === sample.target_id)!;
+    return { sql: hostSQL(db, `INSERT INTO agent_latency_samples(id,target_id,agent_id,latency_ms,success,error,checked_at,target_version)
+      VALUES (?,CASE WHEN EXISTS (
+        SELECT 1 FROM agents a JOIN machine_live m ON m.agent_id=a.id JOIN agent_latency_targets t ON t.id=?
+        WHERE a.id=? AND a.token=? AND a.active=1 AND a.options_json=? AND m.probe_capabilities=?
+          AND t.enabled=1 AND t.agent_ids=? AND t.protocol=? AND t.host=? AND COALESCE(t.port,0)=?
+          AND t.interval_seconds=? AND t.timeout_ms=? AND t.updated_at=?
+      ) THEN ? ELSE NULL END,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`),
+    params: [`direct:${sample.target_id}:${agent.id}:${sample.observed_at}:${sample.target_version}`,
+      target.id, agent.id, agent.token, current.options_json, current.probe_capabilities,
+      targetRows.find(row => row.id === target.id)!.agent_ids, target.protocol, target.host, target.port ?? 0, target.interval_seconds, target.timeout_ms, target.updated_at,
+      target.id, agent.id, sample.latency_ms, Number(sample.success), sample.error, new Date(sample.observed_at * 1000).toISOString(), sample.target_version] };
+  });
+  let counts: number[];
+  try { counts = await db.commit(writes); }
+  catch (error) {
+    if (!String(error).includes('target_id') || !/not.null|null value/i.test(String(error))) throw error;
+    const current = await db.queryOne<Agent>(hostSQL(db, 'SELECT * FROM agents WHERE id=? AND token=?'), [agent.id, agent.token]);
+    if (!current) throw new LatencyRequestError('invalid token', 401);
+    if (!current.active || parseOptions<{ probe_enabled?: boolean }>(current.options_json).probe_enabled === false) throw new LatencyRequestError('agent_probe_disabled', 403);
+    throw new LatencyRequestError('latency_target_stale', 409);
+  }
   const accepted = counts.reduce((sum, count) => sum + count, 0);
   return { ok: true, accepted, duplicate: samples.length - accepted, rejected: 0 };
 }

@@ -97,14 +97,19 @@ export function StatusPage({ aiOnly = false, layout }: { aiOnly?: boolean; layou
 
   const [refreshError, setRefreshError] = useState(false);
   const refresh = useCallback(async () => {
-    try {
-      await Promise.all([aiOnly ? refreshConfig() : revalidateData(pageId, undefined, refreshConfig), ...(aiEnabled ? [revalidateData(pageId, SWR_KEYS.AI(pageId))] : [])]);
-      await Promise.all([!aiOnly ? websiteSubscriptions.mutate() : undefined, !aiOnly ? publicIncidents.mutate() : undefined, aiEnabled ? modelSubscriptions.mutate() : undefined]);
-      setRefreshError(false);
-    } catch (error) {
+    const tasks: Array<Promise<unknown>> = [
+      aiOnly ? refreshConfig() : revalidateData(pageId, undefined, refreshConfig),
+      ...(aiEnabled ? [revalidateData(pageId, SWR_KEYS.AI(pageId))] : []),
+      ...(!aiOnly ? [websiteSubscriptions.mutate(), publicIncidents.mutate()] : []),
+      ...(aiEnabled ? [modelSubscriptions.mutate()] : []),
+    ];
+    const results = await Promise.allSettled(tasks);
+    const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+    if (failed) {
       setRefreshError(true);
-      throw error;
+      throw failed.reason;
     }
+    setRefreshError(false);
   }, [pageId, refreshConfig, aiOnly, aiEnabled, websiteSubscriptions.mutate, publicIncidents.mutate, modelSubscriptions.mutate]);
   const timer = useRefreshTimer(refresh, 60_000, receivedAt);
 

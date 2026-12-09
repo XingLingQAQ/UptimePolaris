@@ -39,11 +39,14 @@ async function nodeSamples(env: Env, monitor: Monitor, node: CheckNode, now: num
   const version = await sourceVersion(monitor, node as ProbeSource);
   const args = [monitor.id, checkNodeId(node), version, now - 86400];
   const refs = db.type === 'postgres' ? ['$1', '$2', '$3', '$4'] : ['?', '?', '?', '?'];
-  const sql = node.type === 'agent' && !await usesDirectMonitorProbes(env, node.agent_id)
+  const queued = node.type === 'agent' && !await usesDirectMonitorProbes(env, node.agent_id);
+  const sql = queued
     ? `SELECT scheduled_at,observed_at,status,latency_ms,addons_json FROM agent_probe_jobs WHERE monitor_id=${refs[0]} AND agent_id=${refs[1]} AND source_version=${refs[2]} AND observed_at>=${refs[3]} AND state='completed' ORDER BY observed_at DESC LIMIT 120`
-    : `SELECT scheduled_at,observed_at,status,latency_ms FROM monitor_probe_samples WHERE monitor_id=${refs[0]} AND node_id=${refs[1]} AND source_version=${refs[2]} AND scheduled_at>=${refs[3]} ORDER BY scheduled_at DESC LIMIT 120`;
-  const rows = await db.query<ProbeSample & { addons_json?: string }>(sql, args);
+    : `SELECT scheduled_at,observed_at,status,latency_ms,steps_json,days_left,records_json FROM monitor_probe_samples WHERE monitor_id=${refs[0]} AND node_id=${refs[1]} AND source_version=${refs[2]} AND scheduled_at>=${refs[3]} ORDER BY scheduled_at DESC LIMIT 120`;
+  const rows = await db.query<ProbeSample & { addons_json?: string; steps_json: string; days_left: number | null; records_json: string }>(sql, args);
   return rows.map(row => {
+    if (!queued) return { scheduled_at: Number(row.scheduled_at), observed_at: Number(row.observed_at), status: Number(row.status) as 0 | 1 | 2,
+      latency_ms: Number(row.latency_ms), steps: JSON.parse(row.steps_json) ?? undefined, daysLeft: row.days_left ?? undefined, records: JSON.parse(row.records_json) ?? undefined };
     const { primary, ...addons } = parseOptions<import('../agent/probe-addons').ProbeAddonResults & { primary?: ProbeResultDetails }>(row.addons_json);
     return { ...primary, scheduled_at: Number(row.scheduled_at), observed_at: Number(row.observed_at),
       status: Number(row.status) !== 0 && Object.values(addons).some(addon => addon && addon.st !== 1) ? 2 : Number(row.status) as 0 | 1 | 2,
@@ -90,7 +93,7 @@ export async function runConsensusRound(env: Env, monitor: Monitor, previous: Li
         const args = [monitor.id, 'worker', slot, await sourceVersion(monitor, { type: 'worker' }), now, status, primary.latencyMs];
         const refs = args.map((_, i) => db.type === 'postgres' ? `$${i + 1}` : '?').join(',');
         const writes = [
-          { sql: `INSERT INTO monitor_probe_samples(monitor_id,node_id,scheduled_at,source_version,observed_at,status,latency_ms) VALUES (${refs}) ON CONFLICT(monitor_id,node_id,scheduled_at) DO UPDATE SET source_version=excluded.source_version,observed_at=excluded.observed_at,status=excluded.status,latency_ms=excluded.latency_ms`, params: args },
+          { sql: `INSERT INTO monitor_probe_samples(monitor_id,node_id,scheduled_at,source_version,observed_at,status,latency_ms) VALUES (${refs}) ON CONFLICT(monitor_id,node_id,scheduled_at,source_version) DO UPDATE SET source_version=excluded.source_version,observed_at=excluded.observed_at,status=excluded.status,latency_ms=excluded.latency_ms`, params: args },
         ];
         await commitMonitorWrites(db, monitor, now, writes, { [monitor.id]: previous! });
       }

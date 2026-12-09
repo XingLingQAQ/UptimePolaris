@@ -699,4 +699,17 @@ export const BOOTSTRAP_FILES: readonly BootstrapFile[] = [
       "CREATE INDEX IF NOT EXISTS idx_machine_history_bucket ON machine_history(bucket_ts)",
     ],
   },
+  {
+    name: "0070_direct_results.sql",
+    statements: [
+      "CREATE TABLE monitor_probe_samples_versioned (\n  monitor_id TEXT NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,\n  node_id TEXT NOT NULL,\n  scheduled_at BIGINT NOT NULL,\n  source_version TEXT NOT NULL,\n  observed_at BIGINT NOT NULL,\n  status INTEGER NOT NULL CHECK (status IN (0,1,2)),\n  latency_ms DOUBLE PRECISION NOT NULL,\n  status_code INTEGER NOT NULL DEFAULT 0,\n  message TEXT NOT NULL DEFAULT '',\n  steps_json TEXT NOT NULL DEFAULT 'null',\n  days_left DOUBLE PRECISION,\n  records_json TEXT NOT NULL DEFAULT 'null',\n  addons_json TEXT NOT NULL DEFAULT '{}',\n  PRIMARY KEY (monitor_id,node_id,scheduled_at,source_version)\n)",
+      "INSERT INTO monitor_probe_samples_versioned(monitor_id,node_id,scheduled_at,source_version,observed_at,status,latency_ms)\nSELECT monitor_id,node_id,scheduled_at,source_version,observed_at,status,latency_ms FROM monitor_probe_samples",
+      "DROP TABLE monitor_probe_samples",
+      "ALTER TABLE monitor_probe_samples_versioned RENAME TO monitor_probe_samples",
+      "CREATE INDEX idx_monitor_probe_samples_monitor_sched ON monitor_probe_samples(monitor_id,scheduled_at)",
+      "ALTER TABLE agent_latency_samples ADD COLUMN target_version TEXT",
+      "ALTER TABLE pending_notifications ADD COLUMN lease_token TEXT",
+      "ALTER TABLE machine_history ADD COLUMN analytics_mask INTEGER NOT NULL DEFAULT 0",
+    ],
+  },
 ];
