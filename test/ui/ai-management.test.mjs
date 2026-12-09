@@ -91,6 +91,19 @@ test('model checks require explicit paid confirmation and allow retry after a fa
     swr: () => resource,
     'react-router': { useNavigate: () => () => {}, useParams: () => ({ channelId: channel.id }), useSearchParams:()=>[new URLSearchParams(),()=>{}], Link: 'Link' },
     '../useConsoleData': { useConsoleRefreshInterval: () => 60000 },
+    '../settings/panel-layouts-api': { usePanelLayout: () => ({
+      version: 1,
+      preset: 'default',
+      list: { blocks: [
+        { id: 'ai_stats', type: 'ai_stats', visible: true, collapsed: false },
+        { id: 'ai_channels', type: 'ai_channels', visible: true, collapsed: false },
+        { id: 'ai_models_table', type: 'ai_models_table', visible: true, collapsed: false },
+      ] },
+    }) },
+    '@/config/preview-draft': { usePreviewInteraction: () => ({
+      isPreview: false, kind: null, draft: null, selectedBlockId: null, hoveredBlockId: null, selectBlock() {},
+    }) },
+    '@/lib/page-layout': { normalizePageLayout: (_, layout) => layout, isCustomBlockType: () => false },
   });
   find(render(), node => node.type === 'AiModelList').props.onCheck(model);
   assert.equal(checks, 0);

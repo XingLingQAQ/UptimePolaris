@@ -464,7 +464,6 @@ export async function runClaimedTick(env: Env, now: number, tickOwner: string, e
         ? checkPush(pushHeartbeats.get(m.id), m.interval_sec, now)
         : runCheck(m, externalBudget),
       monitorProbeSource(m).type === 'agent' ? Promise.resolve(agentProbeResults.get(m.id)!.addons) : runAddons(m, externalBudget, live[m.id]?.ssl).catch((error: unknown) => {
-        if (error instanceof ExternalBudgetExceeded) throw error;
         hadCheckError = true;
         return failedAddons(m, error);
       }),
@@ -704,7 +703,7 @@ export async function runClaimedTick(env: Env, now: number, tickOwner: string, e
 }
 
 function failedAddons(monitor: Monitor, error: unknown): Awaited<ReturnType<typeof runAddons>> {
-  if (error instanceof ExternalBudgetExceeded) throw error;
+  if (error instanceof ExternalBudgetExceeded) return {};
   console.error(JSON.stringify({ monitor: monitor.id, event: 'addon_check_failed', err: String(error) }));
   const msg = `add-on check failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 512);
   const reading: AddonReading = { st: WARN, days: null, msg, ts: Math.floor(Date.now() / 1000) };
