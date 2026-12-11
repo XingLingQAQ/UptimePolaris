@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -22,9 +24,56 @@ type Store struct {
 	queries  atomic.Uint64
 }
 
-type databaseOpenError struct{ connection bool }
+type databaseOpenError struct {
+	connection bool
+	stage      string
+	cause      error
+}
 
 func (e *databaseOpenError) Error() string { return "database unavailable" }
+func (e *databaseOpenError) Unwrap() error { return e.cause }
+
+var databaseCredentialURLPattern = regexp.MustCompile(`(?i)\bpostgres(?:ql)?://[^\s"']+`)
+
+func sanitizeDatabaseError(err error, databaseURL string) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	if databaseURL != "" {
+		msg = strings.ReplaceAll(msg, databaseURL, "[redacted]")
+		if schemeIdx := strings.Index(databaseURL, "://"); schemeIdx >= 0 {
+			rest := databaseURL[schemeIdx+3:]
+			if atIdx := strings.Index(rest, "@"); atIdx >= 0 {
+				rawUserinfo := rest[:atIdx]
+				if rawUserinfo != "" {
+					msg = strings.ReplaceAll(msg, rawUserinfo, "[redacted]")
+				}
+				if colonIdx := strings.Index(rawUserinfo, ":"); colonIdx >= 0 {
+					if rawPass := rawUserinfo[colonIdx+1:]; rawPass != "" {
+						msg = strings.ReplaceAll(msg, rawPass, "[redacted]")
+					}
+				}
+			}
+		}
+		if parsed, parseErr := url.Parse(databaseURL); parseErr == nil && parsed.User != nil {
+			if userinfo := parsed.User.String(); userinfo != "" {
+				msg = strings.ReplaceAll(msg, userinfo, "[redacted]")
+			}
+			if password, ok := parsed.User.Password(); ok && password != "" {
+				msg = strings.ReplaceAll(msg, password, "[redacted]")
+				if escaped := url.QueryEscape(password); escaped != "" && escaped != password {
+					msg = strings.ReplaceAll(msg, escaped, "[redacted]")
+				}
+				if pathEscaped := url.PathEscape(password); pathEscaped != "" && pathEscaped != password {
+					msg = strings.ReplaceAll(msg, pathEscaped, "[redacted]")
+				}
+			}
+		}
+	}
+	msg = databaseCredentialURLPattern.ReplaceAllString(msg, "[redacted]")
+	return msg
+}
 
 type transaction struct {
 	store *Store
@@ -54,7 +103,7 @@ func openStore(ctx context.Context, databaseURL string, newPostgres bool) (*Stor
 	}
 	db, err := sql.Open(driver, databaseURL)
 	if err != nil {
-		return nil, &databaseOpenError{connection: true}
+		return nil, &databaseOpenError{connection: true, stage: "connect", cause: err}
 	}
 	if !pg {
 		db.SetMaxOpenConns(1)
@@ -64,7 +113,7 @@ func openStore(ctx context.Context, databaseURL string, newPostgres bool) (*Stor
 	s := &Store{db: db, postgres: pg}
 	if err = db.PingContext(ctx); err != nil {
 		db.Close()
-		return nil, &databaseOpenError{connection: true}
+		return nil, &databaseOpenError{connection: true, stage: "ping", cause: err}
 	}
 	var executor interface {
 		ExecContext(context.Context, string, ...any) (sql.Result, error)
@@ -74,18 +123,18 @@ func openStore(ctx context.Context, databaseURL string, newPostgres bool) (*Stor
 		schemaTx, err = db.BeginTx(ctx, nil)
 		if err != nil {
 			db.Close()
-			return nil, &databaseOpenError{}
+			return nil, &databaseOpenError{stage: "schema_begin", cause: err}
 		}
 		defer schemaTx.Rollback()
 		if _, err = schemaTx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(751425306)`); err != nil {
 			schemaTx.Rollback()
 			db.Close()
-			return nil, &databaseOpenError{}
+			return nil, &databaseOpenError{stage: "schema_lock", cause: err}
 		}
 		if err = validateEmptyPostgres(ctx, schemaTx, false); err != nil {
 			schemaTx.Rollback()
 			db.Close()
-			return nil, &databaseOpenError{}
+			return nil, &databaseOpenError{stage: "schema_validate", cause: err}
 		}
 		executor = schemaTx
 	}
@@ -106,8 +155,22 @@ func openStore(ctx context.Context, databaseURL string, newPostgres bool) (*Stor
 				schemaTx.Rollback()
 			}
 			db.Close()
-			return nil, &databaseOpenError{}
+			return nil, &databaseOpenError{stage: "schema_ddl", cause: err}
 		}
+	}
+	if err = upgradeLatencySchema(ctx, db, pg, schemaTx); err != nil {
+		if schemaTx != nil {
+			schemaTx.Rollback()
+		}
+		db.Close()
+		return nil, &databaseOpenError{stage: "schema_upgrade", cause: err}
+	}
+	if _, err = executor.ExecContext(ctx, latencySchemaCheck); err != nil {
+		if schemaTx != nil {
+			schemaTx.Rollback()
+		}
+		db.Close()
+		return nil, &databaseOpenError{stage: "schema_check", cause: err}
 	}
 	for _, field := range []string{"agent_id", "monitor_id"} {
 		stmt := `CREATE INDEX IF NOT EXISTS polaris_documents_` + field + `_state ON polaris_documents(kind,` + s.jsonField(field) + `,` + s.jsonField("state") + `)`
@@ -116,7 +179,7 @@ func openStore(ctx context.Context, databaseURL string, newPostgres bool) (*Stor
 				schemaTx.Rollback()
 			}
 			db.Close()
-			return nil, &databaseOpenError{}
+			return nil, &databaseOpenError{stage: "schema_index", cause: err}
 		}
 	}
 	for _, field := range []string{"scheduled_at", "queued_at"} {
@@ -126,7 +189,7 @@ func openStore(ctx context.Context, databaseURL string, newPostgres bool) (*Stor
 				schemaTx.Rollback()
 			}
 			db.Close()
-			return nil, &databaseOpenError{}
+			return nil, &databaseOpenError{stage: "schema_index", cause: err}
 		}
 	}
 	if _, err = executor.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS polaris_subscription_owner ON polaris_documents(kind,"+s.jsonField("subscriptionId")+") WHERE kind IN ('subscription_item','subscription_run','subscription_config','subscription_checkpoint')"); err != nil {
@@ -134,7 +197,7 @@ func openStore(ctx context.Context, databaseURL string, newPostgres bool) (*Stor
 			schemaTx.Rollback()
 		}
 		db.Close()
-		return nil, &databaseOpenError{}
+		return nil, &databaseOpenError{stage: "schema_index", cause: err}
 	}
 	for _, stmt := range s.hotPathIndexes() {
 		if _, err = executor.ExecContext(ctx, stmt); err != nil {
@@ -142,13 +205,13 @@ func openStore(ctx context.Context, databaseURL string, newPostgres bool) (*Stor
 				schemaTx.Rollback()
 			}
 			db.Close()
-			return nil, &databaseOpenError{}
+			return nil, &databaseOpenError{stage: "schema_index", cause: err}
 		}
 	}
 	if schemaTx != nil {
 		if err = schemaTx.Commit(); err != nil {
 			db.Close()
-			return nil, &databaseOpenError{}
+			return nil, &databaseOpenError{stage: "schema_commit", cause: err}
 		}
 	}
 	return s, nil

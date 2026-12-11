@@ -12,6 +12,7 @@ const d1 = {
          UNION ALL SELECT key, value FROM json_each(excluded.json)
        )
      ), updated_at = excluded.updated_at`,
+  compareAndSwap: `UPDATE live_state SET json = ?, updated_at = ? WHERE id = 'all' AND json = ?`,
 } as const;
 
 type LiveStateSQL = {
@@ -25,6 +26,7 @@ const postgres: LiveStateSQL = {
   merge: `INSERT INTO live_state (id, json, updated_at) VALUES ($1, $2, $3)
      ON CONFLICT(id) DO UPDATE SET json = (live_state.json::jsonb || EXCLUDED.json::jsonb)::text,
        updated_at = EXCLUDED.updated_at`,
+  compareAndSwap: `UPDATE live_state SET json = $1, updated_at = $2 WHERE id = 'all' AND json = $3`,
 };
 
 export const liveStateSQL: Record<'d1' | 'postgres', LiveStateSQL> = {

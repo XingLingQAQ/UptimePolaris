@@ -17,15 +17,44 @@ func TestLatencySchemaRequiresTargetVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err = store.db.Exec(`INSERT INTO agent_latency_targets(id,name,protocol,host,port,interval_seconds,timeout_ms,agent_ids,is_public,enabled,sort_order,created_at,updated_at) VALUES('t1','Legacy','tcp','1.1.1.1',443,60,3000,'[]',1,1,0,'2025-01-01T00:00:00Z','2025-01-01T00:00:00Z')`); err != nil {
+		store.db.Close()
+		t.Fatal(err)
+	}
 	if _, err = store.db.Exec("ALTER TABLE agent_latency_samples DROP COLUMN target_version"); err != nil {
 		store.db.Close()
 		t.Fatal(err)
 	}
-	store.db.Close()
-	if store, err := OpenStore(ctx, path); err == nil {
+	if _, err = store.db.Exec(`INSERT INTO agent_latency_samples(id,target_id,agent_id,latency_ms,success,error,checked_at) VALUES('s1','t1','a1',12.5,1,NULL,'2025-01-01T00:01:00Z')`); err != nil {
 		store.db.Close()
-		t.Fatal("outdated schema accepted")
+		t.Fatal(err)
 	}
+	store.db.Close()
+
+	upgraded, err := OpenStore(ctx, path)
+	if err != nil {
+		t.Fatalf("expected legacy schema to upgrade on open: %v (cause: %v)", err, err.(*databaseOpenError).Unwrap())
+	}
+	var legacyVersion *string
+	if err = upgraded.db.QueryRow(`SELECT target_version FROM agent_latency_samples WHERE id='s1'`).Scan(&legacyVersion); err != nil {
+		upgraded.db.Close()
+		t.Fatal(err)
+	}
+	if legacyVersion != nil {
+		upgraded.db.Close()
+		t.Fatalf("expected legacy row target_version to stay NULL, got %q", *legacyVersion)
+	}
+	if _, err = upgraded.db.Exec(`INSERT INTO agent_latency_samples(id,target_id,agent_id,latency_ms,success,error,checked_at,target_version) VALUES('s2','t1','a1',8.2,1,NULL,'2025-01-01T00:02:00Z','v2')`); err != nil {
+		upgraded.db.Close()
+		t.Fatal(err)
+	}
+	upgraded.db.Close()
+
+	reopened, err := OpenStore(ctx, path)
+	if err != nil {
+		t.Fatalf("expected idempotent reopen after upgrade: %v", err)
+	}
+	reopened.db.Close()
 }
 
 func TestDirectProbeDetailsAndVersionedSlot(t *testing.T) {

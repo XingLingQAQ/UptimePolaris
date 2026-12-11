@@ -179,7 +179,7 @@ export default {
             }
             return result;
           })
-            .catch(() => console.error(JSON.stringify({ event: 'tick_failed' })))
+            .catch((error) => console.error(JSON.stringify({ event: 'tick_failed', reason: error instanceof Error ? error.message : String(error) })))
             .finally(() => {
               ticking = false;
             }),

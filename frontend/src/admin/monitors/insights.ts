@@ -17,21 +17,59 @@ export interface LatencyBucket {
   failures: number;
 }
 
+export interface RecentLatencySeries {
+  /** Effective bucket width in seconds. / 实际生效的桶宽（秒）。 */
+  bucketSec: number;
+  buckets: LatencyBucket[];
+}
+
 /**
- * Fleet latency folded by check minute.
+ * Fleet latency folded onto a uniform time grid over the shared retention start.
  *
- * A failed check counts as a failure band, not a zero, so it cannot drag the
- * line down; paused monitors are excluded because their old rings would
- * stretch the time axis backwards.
- * 失败检查计入失败带而不是零；暂停监控不参与，避免拉长时间轴。
+ * Slow-interval monitors carry much older rings than fast-interval ones; without
+ * aligning to the latest ring start and filling empty buckets with null, the left
+ * side of the chart shows only sparse slow-monitor points connected as a misleading
+ * flat line. Failed checks count as failure bands rather than zero; paused monitors
+ * are excluded.
+ * 统一对齐各参与监控的共同留存起点并生成等距时间网格，避免低频监控单独拉长左侧产生假平线；
+ * 失败检查计入失败带而不是零；暂停监控不参与。
  */
-export function recentLatency(monitors: OverviewMonitor[], bucketSec = 60): LatencyBucket[] {
-  const buckets = new Map<number, { sum: number; ok: number; checks: number; failures: number }>();
+export function recentLatency(monitors: OverviewMonitor[], bucketSec = 60): RecentLatencySeries {
+  const baseStep = Math.max(1, Math.floor(bucketSec));
+  const participants: Array<{ beats: NonNullable<OverviewMonitor['ring']>; minT: number; maxT: number; intervalSec: number }> = [];
+
   for (const monitor of monitors) {
     if (!monitor.active || !measuresLatency(monitor)) continue;
-    for (const beat of monitor.ring ?? []) {
+    const ring = monitor.ring ?? [];
+    let minT = Number.POSITIVE_INFINITY;
+    let maxT = Number.NEGATIVE_INFINITY;
+    for (const beat of ring) {
       if (!Number.isFinite(beat.t)) continue;
-      const key = Math.floor(beat.t / bucketSec) * bucketSec;
+      if (beat.t < minT) minT = beat.t;
+      if (beat.t > maxT) maxT = beat.t;
+    }
+    if (!Number.isFinite(minT) || !Number.isFinite(maxT)) continue;
+    const intervalSec =
+      typeof monitor.interval_sec === 'number' && Number.isFinite(monitor.interval_sec) && monitor.interval_sec > 0
+        ? Math.floor(monitor.interval_sec)
+        : baseStep;
+    participants.push({ beats: ring, minT, maxT, intervalSec });
+  }
+
+  if (participants.length === 0) {
+    return { bucketSec: baseStep, buckets: [] };
+  }
+
+  const start = participants.reduce((acc, item) => Math.max(acc, item.minT), Number.NEGATIVE_INFINITY);
+  const end = participants.reduce((acc, item) => Math.max(acc, item.maxT), Number.NEGATIVE_INFINITY);
+  const minInterval = participants.reduce((acc, item) => Math.min(acc, item.intervalSec), Number.POSITIVE_INFINITY);
+  const step = Math.max(baseStep, minInterval);
+
+  const buckets = new Map<number, { sum: number; ok: number; checks: number; failures: number }>();
+  for (const participant of participants) {
+    for (const beat of participant.beats) {
+      if (!Number.isFinite(beat.t) || beat.t < start || beat.t > end) continue;
+      const key = Math.floor(beat.t / step) * step;
       const bucket = buckets.get(key) ?? { sum: 0, ok: 0, checks: 0, failures: 0 };
       bucket.checks += 1;
       if (beat.up === 0) bucket.failures += 1;
@@ -43,9 +81,19 @@ export function recentLatency(monitors: OverviewMonitor[], bucketSec = 60): Late
       buckets.set(key, bucket);
     }
   }
-  return [...buckets.entries()]
-    .sort((a, b) => a[0] - b[0])
-    .map(([t, b]) => ({ t, avg: b.ok ? b.sum / b.ok : null, checks: b.checks, failures: b.failures }));
+
+  const firstKey = Math.floor(start / step) * step;
+  const lastKey = Math.floor(end / step) * step;
+  const out: LatencyBucket[] = [];
+  for (let t = firstKey; t <= lastKey; t += step) {
+    const b = buckets.get(t);
+    if (b) {
+      out.push({ t, avg: b.ok ? b.sum / b.ok : null, checks: b.checks, failures: b.failures });
+    } else {
+      out.push({ t, avg: null, checks: 0, failures: 0 });
+    }
+  }
+  return { bucketSec: step, buckets: out };
 }
 
 export interface FleetDay {

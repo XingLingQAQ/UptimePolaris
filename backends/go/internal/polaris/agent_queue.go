@@ -109,7 +109,7 @@ func (a *App) completeProbeJobs(ctx context.Context, m Object, jobs []Object, ag
 		if !(str(job, "monitor_id") == str(m, "id") && str(job, "state") == "completed" && !boolean(job["consumed"]) && str(job, "source_version") == sourceVersion(m, agentID)) {
 			continue
 		}
-		live, err := a.store.get(ctx, "live", str(m, "id"))
+		live, err := a.validLive(ctx, str(m, "id"))
 		if err != nil {
 			return err
 		}

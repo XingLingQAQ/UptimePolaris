@@ -6,7 +6,7 @@ import { heartbeatSQL } from '../db/sql/heartbeat';
 import { liveStateSQL } from '../db/sql/live-state';
 import { monitorSQL } from '../db/sql/monitors';
 import { mergeDay, mergeDayObservation } from './daily-stats';
-import { parseLiveState, parseDayStats, parseHeartbeatRing } from './stored-json';
+import { parseLiveState, parseDayStats, parseHeartbeatRing, repairInvalidLiveStatuses } from './stored-json';
 import { readSetting } from '../settings/store';
 
 /** The last heartbeat of one push monitor, as `push_heartbeats` stores it. / `push_heartbeats` 中存储的单个 Push 监控最新心跳。 */
@@ -123,6 +123,33 @@ export async function loadLiveFresh(env: Env): Promise<LiveState> {
   const state = row ? parseLiveState(row.json) : {};
   liveCache = { at: Date.now(), target: databaseIdentity(env), state };
   return state;
+}
+
+/** Repair monitor entries whose stored `st` is invalid via CAS so one bad entry cannot wedge every tick. */
+export async function loadLiveFreshRecovering(env: Env): Promise<LiveState> {
+  const db = getDB(env);
+  const row = await db.queryOne<{ json: string }>(liveStateSQL[db.type].read, ['all']);
+  if (!row) {
+    const state: LiveState = {};
+    liveCache = { at: Date.now(), target: databaseIdentity(env), state };
+    return state;
+  }
+  try {
+    const state = parseLiveState(row.json);
+    liveCache = { at: Date.now(), target: databaseIdentity(env), state };
+    return state;
+  } catch (error) {
+    const repaired = repairInvalidLiveStatuses(row.json);
+    if (!repaired) throw error;
+    const now = Math.floor(Date.now() / 1000);
+    const updated = await db.execute(liveStateSQL[db.type].compareAndSwap, [repaired.nextJson, now, row.json]);
+    if (updated.rowsAffected === 1) {
+      console.warn(JSON.stringify({ event: 'monitor_live_state_reset', monitor_ids: repaired.repairedIds, reason: 'invalid_live_status' }));
+      liveCache = { at: Date.now(), target: databaseIdentity(env), state: repaired.state };
+      return repaired.state;
+    }
+    return loadLiveFresh(env);
+  }
 }
 
 /** Read daily history in chunks of at most 80 monitor IDs. / 分批读取每日历史，每批最多 80 个监控 ID。 */

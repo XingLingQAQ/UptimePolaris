@@ -40,7 +40,7 @@ import { preserveAvailability, recordAvailability } from '../monitor/availabilit
 import {
   invalidateConfig,
   invalidateLive,
-  loadLiveFresh,
+  loadLiveFreshRecovering,
   loadMonitors,
   loadPushHeartbeats,
   pendingExternalMonitors,
@@ -312,7 +312,7 @@ export async function runClaimedTick(env: Env, now: number, tickOwner: string, e
   // Bypass the isolate cache: a stale `ts` makes a just-run monitor due again,
   // which turns overlapping ticks into duplicate checks and ring heartbeats.
   // 绕过 isolate 缓存；过期时间戳会让刚运行的监控再次到期，产生重复检查和心跳。
-  const live = await loadLiveFresh(env);
+  const live = await loadLiveFreshRecovering(env);
   const maintenance = await alertsSuppressed(env, new Date(now * 1000));
   // Cron timestamps can differ by one second.
   // Cron 时间戳可能相差一秒。
@@ -755,7 +755,7 @@ async function runMonitorCheckSnapshot(env: Env, monitor: Monitor): Promise<Moni
   if (monitor.type === 'agent') return { status: 'refused', reason: 'agent' };
   if (multiProbeOptions(monitor) || monitorProbeSource(monitor).type === 'agent') return { status: 'refused', reason: 'agent_source' };
 
-  const live = await loadLiveFresh(env);
+  const live = await loadLiveFreshRecovering(env);
   const budget = new ExternalRequestBudget();
   let primary: CheckResult;
   let addons: { ssl?: AddonReading; domain?: AddonReading; dns?: DnsAddonReading };

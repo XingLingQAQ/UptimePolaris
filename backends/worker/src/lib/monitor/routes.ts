@@ -293,11 +293,22 @@ monitorRoutes.put('/api/monitors/:id', async (c) => {
     now,
     id,
   ] }, visibilityRevisionWrite(now, updateDb.type === 'postgres')];
+  const liveResetNeeded =
+    type !== stored.type ||
+    target !== stored.target ||
+    options !== stored.options_json ||
+    flags.ssl !== stored.check_ssl ||
+    flags.domain !== stored.check_domain ||
+    flags.dns !== stored.check_dns ||
+    agentId !== stored.agent_id ||
+    (body.method !== undefined && httpMethod(body.method) !== stored.method) ||
+    (body.expected_status !== undefined && expectedStatusSpec(body.expected_status) !== stored.expected_status) ||
+    (body.keyword !== undefined && keywordSpec(body.keyword) !== stored.keyword);
   if (type !== stored.type && (type === 'push' || stored.type === 'push')) {
-    updateWrites.push(
-      { sql: monitorSQL[updateDb.type].deletePushHeartbeats, params: [id] },
-      { sql: monitorSQL[updateDb.type].removeLiveEntry, params: [updateDb.type === 'postgres' ? id : '$.' + JSON.stringify(id)] },
-    );
+    updateWrites.push({ sql: monitorSQL[updateDb.type].deletePushHeartbeats, params: [id] });
+  }
+  if (liveResetNeeded) {
+    updateWrites.push({ sql: monitorSQL[updateDb.type].removeLiveEntry, params: [updateDb.type === 'postgres' ? id : '$.' + JSON.stringify(id)] });
   }
   if (body.group_id !== undefined) updateWrites.push({ sql: monitorSQL[updateDb.type].setGroup, params: [body.group_id ?? null, now, id] });
   if (body.tag_ids !== undefined) updateWrites.push(...monitorTagWrites(updateDb, id, body.tag_ids));

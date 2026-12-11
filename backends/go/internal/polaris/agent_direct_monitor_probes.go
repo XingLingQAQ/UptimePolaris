@@ -352,7 +352,7 @@ func (a *App) completeDirectMonitorProbe(ctx context.Context, m Object, agentID 
 	if err != nil {
 		return err
 	}
-	live, err := a.store.get(ctx, "live", str(m, "id"))
+	live, err := a.validLive(ctx, str(m, "id"))
 	if err != nil {
 		return err
 	}

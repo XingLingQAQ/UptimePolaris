@@ -52,7 +52,7 @@ export const MonitorOverview = memo(function MonitorOverview({ counts, monitors,
     const uptime = meanUptime(monitors);
     const days = fleetDays(monitors).slice(-30);
     const recent = recentLatency(monitors);
-    const latencySeries = recent.map((bucket) => bucket.avg);
+    const latencySeries = recent.buckets.map((bucket) => bucket.avg);
     const latency = currentLatency(monitors);
     const p95 = seriesStats(latencySeries).p95;
     const issues = monitors.filter((m) => m.active && (m.st === 0 || m.st === 4 || m.st === 2));

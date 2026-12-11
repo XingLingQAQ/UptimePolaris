@@ -15,7 +15,64 @@ var latencySchema = []string{
 	`CREATE TABLE IF NOT EXISTS agent_latency_samples(id TEXT PRIMARY KEY,target_id TEXT NOT NULL REFERENCES agent_latency_targets(id) ON DELETE CASCADE,agent_id TEXT NOT NULL,latency_ms DOUBLE PRECISION,success INTEGER NOT NULL CHECK(success IN (0,1)),error TEXT,checked_at TEXT NOT NULL,target_version TEXT)`,
 	`CREATE INDEX IF NOT EXISTS idx_agent_latency_samples_series ON agent_latency_samples(agent_id,target_id,checked_at)`,
 	`CREATE INDEX IF NOT EXISTS idx_agent_latency_samples_retention ON agent_latency_samples(checked_at)`,
-	`SELECT target_version FROM agent_latency_samples LIMIT 0`,
+}
+
+const latencySchemaCheck = `SELECT target_version FROM agent_latency_samples LIMIT 0`
+
+func upgradeLatencySchema(ctx context.Context, db *sql.DB, pg bool, existingTx *sql.Tx) error {
+	run := func(tx *sql.Tx) error {
+		if pg {
+			if existingTx == nil {
+				if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(751425306)`); err != nil {
+					return err
+				}
+			}
+			_, err := tx.ExecContext(ctx, `ALTER TABLE agent_latency_samples ADD COLUMN IF NOT EXISTS target_version TEXT`)
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `PRAGMA table_info(agent_latency_samples)`)
+		if err != nil {
+			return err
+		}
+		hasTargetVersion := false
+		for rows.Next() {
+			var cid int
+			var name, colType string
+			var notNull, pk int
+			var dflt sql.NullString
+			if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+				rows.Close()
+				return err
+			}
+			if name == "target_version" {
+				hasTargetVersion = true
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if hasTargetVersion {
+			return nil
+		}
+		_, err = tx.ExecContext(ctx, `ALTER TABLE agent_latency_samples ADD COLUMN target_version TEXT`)
+		return err
+	}
+	if existingTx != nil {
+		return run(existingTx)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := run(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 const latencyColumns = "id,name,protocol,host,port,interval_seconds,timeout_ms,agent_ids,is_public,enabled,sort_order,created_at,updated_at"

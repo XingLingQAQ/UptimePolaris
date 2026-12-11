@@ -5,26 +5,54 @@ const finite = (value: unknown): value is number => typeof value === 'number' &&
 const status = (value: unknown) => value === 0 || value === 1 || value === 2 || value === 4;
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
+function validateLiveEntry(entry: unknown): void {
+  if (!object(entry) || !status(entry.st) || !finite(entry.ts) || entry.ts < 0) throw new Error('invalid live state entry');
+  if (entry.recent_checks !== undefined && (!Array.isArray(entry.recent_checks) || entry.recent_checks.some(time => !finite(time) || time < 0))) throw new Error('invalid live state checks');
+  if (entry.recent_observation !== undefined && !validHeartbeat(entry.recent_observation)) throw new Error('invalid live state observation');
+  if (entry.availability !== undefined) {
+    const availability = entry.availability;
+    if (!object(availability) || !Number.isInteger(availability.endMinute) || !finite(availability.endMinute) || typeof availability.minutes !== 'string') throw new Error('invalid live state availability');
+    unpackMinutes(availability.minutes);
+    if (availability.daily !== null && (!Array.isArray(availability.daily) || availability.daily.length !== 4 ||
+        typeof availability.daily[0] !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(availability.daily[0]) ||
+        !availability.daily.slice(1).every(value => finite(value) && value >= 0) ||
+        (availability.daily[2] as number) + (availability.daily[3] as number) > (availability.daily[1] as number))) {
+      throw new Error('invalid live state daily availability');
+    }
+  }
+}
+
 export function parseLiveState(json: string): LiveState {
   const state: unknown = JSON.parse(json);
   if (!object(state)) throw new Error('invalid live state object');
   for (const entry of Object.values(state)) {
-    if (!object(entry) || !status(entry.st) || !finite(entry.ts) || entry.ts < 0) throw new Error('invalid live state entry');
-    if (entry.recent_checks !== undefined && (!Array.isArray(entry.recent_checks) || entry.recent_checks.some(time => !finite(time) || time < 0))) throw new Error('invalid live state checks');
-    if (entry.recent_observation !== undefined && !validHeartbeat(entry.recent_observation)) throw new Error('invalid live state observation');
-    if (entry.availability !== undefined) {
-      const availability = entry.availability;
-      if (!object(availability) || !Number.isInteger(availability.endMinute) || !finite(availability.endMinute) || typeof availability.minutes !== 'string') throw new Error('invalid live state availability');
-      unpackMinutes(availability.minutes);
-      if (availability.daily !== null && (!Array.isArray(availability.daily) || availability.daily.length !== 4 ||
-          typeof availability.daily[0] !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(availability.daily[0]) ||
-          !availability.daily.slice(1).every(value => finite(value) && value >= 0) ||
-          (availability.daily[2] as number) + (availability.daily[3] as number) > (availability.daily[1] as number))) {
-        throw new Error('invalid live state daily availability');
-      }
-    }
+    validateLiveEntry(entry);
   }
   return state as LiveState;
+}
+
+export function repairInvalidLiveStatuses(json: string): { state: LiveState; repairedIds: string[]; nextJson: string } | null {
+  const raw: unknown = JSON.parse(json);
+  if (!object(raw)) throw new Error('invalid live state object');
+  const next: Record<string, unknown> = { ...raw };
+  const repairedIds: string[] = [];
+  for (const [id, entry] of Object.entries(raw)) {
+    if (object(entry) && !status(entry.st)) {
+      next[id] = {
+        st: 4,
+        v: null,
+        code: 0,
+        msg: 'live state reset: invalid stored status',
+        ts: 0,
+        fails: 0,
+      };
+      repairedIds.push(id);
+    }
+  }
+  if (repairedIds.length === 0) return null;
+  const nextJson = JSON.stringify(next);
+  const state = parseLiveState(nextJson);
+  return { state, repairedIds, nextJson };
 }
 
 function validHeartbeat(value: unknown): value is Record<string, unknown> {

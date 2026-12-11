@@ -292,7 +292,7 @@ func (a *App) databaseMigration(w http.ResponseWriter, r *http.Request) error {
 			`CREATE INDEX polaris_readings_monitor_time ON polaris_readings(monitor_id,ts)`,
 			`CREATE TABLE polaris_leases(id TEXT PRIMARY KEY,owner TEXT NOT NULL,expires_at BIGINT NOT NULL,next_due BIGINT NOT NULL)`,
 			`CREATE TABLE polaris_sequences(name TEXT PRIMARY KEY,value BIGINT NOT NULL)`,
-		}, append(incidentSchema, latencySchema...)...) {
+		}, append(append(incidentSchema, latencySchema...), latencySchemaCheck)...) {
 			if _, e = tx.ExecContext(ctx, statement); e != nil {
 				return failure("migration_failed", 503)
 			}

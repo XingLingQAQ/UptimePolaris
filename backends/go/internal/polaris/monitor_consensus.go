@@ -394,7 +394,7 @@ func (a *App) runConsensusRound(ctx context.Context, m Object, now int64) error 
 		}
 	}
 	consensus := probeConsensus(str(options(m), "check_consensus"), samples)
-	previous, err := a.store.get(ctx, "live", str(m, "id"))
+	previous, err := a.validLive(ctx, str(m, "id"))
 	if err != nil {
 		return err
 	}
