@@ -56,6 +56,9 @@ const EXPECTED_PG_MIGRATIONS = [
   '0045_agent_summary_samples.postgres.sql',
   '0046_d1_read_indexes.postgres.sql',
   '0047_two_factor_auth.postgres.sql',
+  '0048_d1_probe_query_and_index_opt.postgres.sql',
+  '0049_d1_write_amplification_opt.postgres.sql',
+  '0050_direct_results.postgres.sql',
 ] as const;
 
 export interface MigrateProbeResult {
@@ -100,18 +103,18 @@ export async function probeSchema(
     'runtime_settings.id', 'runtime_settings.json', 'runtime_settings.revision',
     ...['has_ipv4','has_ipv6','billing_amount','billing_currency','billing_cycle','billing_expires_at','billing_auto_renew','billing_alert_days','billing_public','traffic_quota_bytes','traffic_quota_mode','traffic_reset_day','traffic_alert_percent'].map(column => `agents.${column}`),
     ...['id','name','protocol','host','port','agent_ids','is_public','enabled','interval_seconds','timeout_ms','sort_order','created_at','updated_at'].map(column => `agent_latency_targets.${column}`),
-    ...['id','target_id','agent_id','latency_ms','success','error','checked_at'].map(column => `agent_latency_samples.${column}`),
+    ...['id','target_id','agent_id','latency_ms','success','error','checked_at','target_version'].map(column => `agent_latency_samples.${column}`),
     'agent_probe_jobs.latency_target_id', 'agent_traffic_state.last_observed_at', 'agent_host_alerts.event_key',
     ...['id','title','status','impact','is_public','monitor_ids','created_at','updated_at','resolved_at'].map(column => `incidents.${column}`),
     ...['id','incident_id','status','message','created_at'].map(column => `incident_updates.${column}`),
     ...['input_price_per_million', 'output_price_per_million'].map(column => `ai_models.${column}`),
-    ...['monitor_id', 'node_id', 'scheduled_at', 'source_version', 'observed_at', 'status', 'latency_ms'].map(column => `monitor_probe_samples.${column}`),
+    ...['monitor_id', 'node_id', 'scheduled_at', 'source_version', 'observed_at', 'status', 'latency_ms', 'status_code', 'message', 'steps_json', 'days_left', 'records_json', 'addons_json'].map(column => `monitor_probe_samples.${column}`),
     ...['agent_id', 'desired_json', 'desired_revision', 'reported_json', 'applied_revision', 'last_error', 'updated_at'].map((column) => `agent_runtime_configs.${column}`),
     ...['id', 'name', 'token', 'active', 'is_public', 'group_id', 'options_json', 'created_at', 'updated_at'].map(column => `agents.${column}`),
     ...['agent_id', 'is_public'].map(column => `monitors.${column}`),
     ...['user_id', 'data_url', 'version', 'updated_at'].map((column) => `user_avatars.${column}`),
     ...['monitor_id', 'day', 'total', 'up', 'warn', 'last_minute_ts'].map((column) => `agent_uptime_daily.${column}`),
-    ...['id', 'event_id', 'channel_id', 'payload_json', 'created_at', 'attempts', 'next_attempt', 'lease_until'].map((column) => `pending_notifications.${column}`),
+    ...['id', 'event_id', 'channel_id', 'payload_json', 'created_at', 'attempts', 'next_attempt', 'lease_until', 'lease_token'].map((column) => `pending_notifications.${column}`),
     ...['run_id', 'monitor_id', 'agent_id', 'target', 'probe_type', 'method', 'options_json', 'expected_status', 'keyword', 'timeout_ms', 'interval_sec', 'scheduled_at', 'source_version', 'state', 'lease_token', 'lease_until', 'attempts', 'observed_at', 'status', 'status_code', 'latency_ms', 'message', 'completed_at', 'consumed_at', 'check_ssl', 'check_domain', 'check_dns', 'warn_days', 'requested_addons_json', 'addons_json'].map((column) => `agent_probe_jobs.${column}`),
     ...['short', 'id', 'name', 'version', 'manifest_json', 'deleting', 'installed_at', 'updated_at'].map((column) => `themes.${column}`),
     ...['id', 'version', 'digest', 'prefix', 'manifest_json', 'installed_at'].map((column) => `theme_versions.${column}`),
@@ -127,7 +130,7 @@ export async function probeSchema(
     ...['token_hash', 'user_id', 'created_at', 'expires_at', 'attempts'].map((column) => `auth_two_factor_challenges.${column}`),
     ...['agent_id', 'version', 'public_ipv6', 'report_interval_secs', 'probe_capabilities', 'gpus_json', 'sensors_json', 'containers_json'].map((column) => `machine_live.${column}`),
     ...['agent_id', 'days_json', 'updated_at'].map(column => `agent_history_daily.${column}`),
-    ...['agent_id', 'sample_count', 'duration_sec', 'quality', 'net_up_bytes', 'net_down_bytes', 'network_duration_sec', 'cpu_samples', 'mem_samples'].map((column) => `machine_history.${column}`),
+    ...['agent_id', 'sample_count', 'duration_sec', 'quality', 'net_up_bytes', 'net_down_bytes', 'network_duration_sec', 'cpu_samples', 'mem_samples', 'minute_mask', 'analytics_mask', 'load_1_samples', 'load_5_samples'].map((column) => `machine_history.${column}`),
   ];
   const missingColumns = required.filter((column) => !columns.has(column));
   if (missingColumns.length) missing.push(`schema:${missingColumns.join(',')}`);
@@ -138,14 +141,11 @@ export async function probeSchema(
   const requiredIndexes = [
     'idx_monitors_num_id',
     'idx_pending_notifications_due',
-    'idx_agent_probe_jobs_poll',
-    'idx_agent_probe_jobs_latest',
     'idx_themes_id',
     'idx_theme_catalogs_position',
     'idx_theme_versions_latest',
     'idx_agents_public_active',
     'idx_agent_latency_samples_series',
-    'idx_agent_latency_samples_retention',
     'idx_agent_probe_jobs_latency',
     'idx_agent_probe_jobs_active',
     'idx_agent_probe_jobs_observed',
@@ -153,8 +153,8 @@ export async function probeSchema(
     'idx_agent_host_alerts_created',
     'idx_machine_history_bucket',
     'idx_agent_probe_jobs_expired',
-    'idx_agent_probe_jobs_deadline',
     'idx_agent_probe_jobs_completed',
+    'idx_monitor_probe_samples_monitor_sched',
     'idx_auth_2fa_challenges_user',
     'idx_auth_2fa_challenges_expires',
   ];

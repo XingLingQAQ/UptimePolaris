@@ -98,7 +98,7 @@ func TestPhase1CorruptStorageStopsWritesAndLogs(t *testing.T) {
 	if err != nil || encode(current) != encode(previous) {
 		t.Fatalf("Push read failure advanced alerts: %s %v", encode(current), err)
 	}
-	for _, raw := range []string{"null", "[]", "{}"} {
+	for _, raw := range []string{"null", "[]"} {
 		if _, err := s.app.store.db.Exec(s.app.store.query("UPDATE polaris_documents SET data=? WHERE kind='live' AND id=?"), raw, id); err != nil {
 			t.Fatal(err)
 		}

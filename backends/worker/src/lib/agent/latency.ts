@@ -6,6 +6,7 @@ import { databaseIdentity } from '../db/setup-control';
 import { hostSQL } from './host-monitor';
 import { agentIsOnline, agentStaleAfterSec } from './liveness';
 import type { ProbeJob } from './probes';
+import { DIRECT_LATENCY_CAPABILITY } from '../../../../../shared/agent-latency';
 
 const LATENCY_TARGETS_CACHE_TTL_MS = 30_000;
 interface LatencyTargetsCacheEntry { at: number; targets: LatencyTarget[] }
@@ -52,6 +53,7 @@ export async function scheduleLatencyJobs(env: Env, now: number, agentId?: strin
   for (const agent of agents) {
     if (!agentIsOnline(agent.reported_at as number, now, agentStaleAfterSec(agent.report_interval_secs as number)) || parseOptions<{ probe_enabled?: boolean }>(String(agent.options_json)).probe_enabled === false) continue;
     const capabilities: string[] = JSON.parse(String(agent.probe_capabilities ?? '[]'));
+    if (capabilities.includes(DIRECT_LATENCY_CAPABILITY)) continue;
     for (const target of targets) {
       if (!assigned(target, String(agent.id)) || !capabilities.includes(`probe_${target.protocol}`)) continue;
       const scheduled = Math.floor(now / target.interval_seconds) * target.interval_seconds;
@@ -67,7 +69,6 @@ export async function scheduleLatencyJobs(env: Env, now: number, agentId?: strin
 export async function pollLatencyJobs(env: Env, agent: Agent, now: number, limit = 4): Promise<ProbeJob[]> {
   if (!agent.active || parseOptions<{ probe_enabled?: boolean }>(agent.options_json).probe_enabled === false) return [];
   const db = getDB(env), targets = await loadLatencyTargets(env);
-  await scheduleLatencyJobs(env, now, agent.id, targets);
   const live = await db.queryOne<{ probe_capabilities: string | null }>(hostSQL(db, 'SELECT probe_capabilities FROM machine_live WHERE agent_id=?'), [agent.id]);
   const capabilities: string[] = JSON.parse(live?.probe_capabilities ?? '[]');
   const rows = await db.query<Record<string, unknown>>(hostSQL(db, `SELECT * FROM agent_probe_jobs${db.type === 'd1' ? ' INDEXED BY idx_agent_probe_jobs_active' : ''} WHERE agent_id=? AND latency_target_id IS NOT NULL
@@ -138,5 +139,12 @@ export async function latencySummaries(env: Env, ids: string[], publicView: bool
 
 export async function pruneLatency(env: Env, now: number, detailDays: number): Promise<void> {
   const db = getDB(env);
-  await db.execute(hostSQL(db, 'DELETE FROM agent_latency_samples WHERE checked_at<?'), [new Date((now - detailDays * 86400) * 1000).toISOString()]);
+  const cutoff = new Date((now - detailDays * 86400) * 1000).toISOString();
+  const agents = await db.query<{ id: string }>('SELECT id FROM agents');
+  for (const agent of agents) {
+    const targets = await db.query<{ target_id: string }>(hostSQL(db,
+      'SELECT DISTINCT target_id FROM agent_latency_samples WHERE agent_id=?'), [agent.id]);
+    for (const target of targets) await db.execute(hostSQL(db,
+      'DELETE FROM agent_latency_samples WHERE agent_id=? AND target_id=? AND checked_at<?'), [agent.id, target.target_id, cutoff]);
+  }
 }

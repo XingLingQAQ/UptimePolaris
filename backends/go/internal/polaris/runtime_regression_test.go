@@ -161,7 +161,10 @@ func TestRuntimeOneAgentReportDoesNotMeetDuration(t *testing.T) {
 	ctx := context.Background()
 	m := Object{"id": "m", "options_json": encode(Object{"alerts": Object{"cpu": Object{"enabled": true, "threshold": 80, "duration_sec": 30, "recovery_pct": 80}}})}
 	machine := Object{"cpu_usage": 95, "reported_at": time.Now().Unix()}
-	first := s.app.evaluateAgentAlerts(ctx, m, machine, CheckResult{Status: 1})
+	first, err := s.app.evaluateAgentAlerts(ctx, m, machine, CheckResult{Status: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
 	state, e := s.app.store.get(ctx, "alert_state", "m")
 	if e != nil {
 		t.Fatal(e)
@@ -170,7 +173,10 @@ func TestRuntimeOneAgentReportDoesNotMeetDuration(t *testing.T) {
 	if e = s.app.store.put(ctx, "alert_state", "m", state); e != nil {
 		t.Fatal(e)
 	}
-	second := s.app.evaluateAgentAlerts(ctx, m, machine, CheckResult{Status: 1})
+	second, err := s.app.evaluateAgentAlerts(ctx, m, machine, CheckResult{Status: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Logf("one report: initial status=%d, same report after 30s status=%d", first.Status, second.Status)
 	if second.Status != 1 {
 		t.Fatal("unchanged report incorrectly satisfies duration")
@@ -257,7 +263,7 @@ func TestThirdProbeLeaseSurvivesAnotherPoll(t *testing.T) {
 	job["agent_id"] = agent["id"]
 	job["probe_type"] = "tcp"
 	job["scheduled_at"] = now
-	job["source_version"] = sourceVersion(m)
+	job["source_version"] = sourceVersion(m, str(agent, "id"))
 	job["state"] = "pending"
 	job["attempts"] = 2
 	if err = s.app.store.put(ctx, "probe_job", "j", job); err != nil {

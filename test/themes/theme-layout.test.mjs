@@ -23,6 +23,13 @@ const manifest = {
 assert.equal(contract.parseManifest(manifest).ok, true);
 assert.deepEqual(contract.parseManifest(manifest).manifest.themes[0].layout, layout);
 
+for (const repeatable of [undefined, true, false]) {
+  const declaration = { ...layout, blocks: [{ ...baseBlock, ...(repeatable === undefined ? {} : { repeatable }) }], defaults: { list: ['hero_block', 'hero_block'] } };
+  assert.equal(contract.validateThemeLayoutDeclaration(declaration), repeatable !== false);
+  const page = { version: 1, preset: 'compact', list: { blocks: ['first', 'second'].map(id => ({ id, type: 'hero_block', visible: true })) } };
+  assert.equal(contract.validateThemePageLayout(page, declaration), repeatable !== false);
+}
+
 const invalidManifests = [
   ['unknown layout field', { ...layout, extra: true }],
   ['unknown block field', { ...layout, blocks: [{ ...baseBlock, extra: true }] }],

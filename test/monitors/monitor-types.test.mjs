@@ -92,9 +92,9 @@ async function pure() {
   // 解析选项 / Parse options
   out.optsEmpty = parseOptions('');
   out.optsNullish = parseOptions(null);
-  out.optsNullText = parseOptions('null');
-  out.optsArrayText = parseOptions('[]');
-  out.optsCorrupt = parseOptions('not json');
+  for (const [key, value] of [['optsNullText', 'null'], ['optsArrayText', '[]'], ['optsCorrupt', 'not json']]) {
+    try { parseOptions(value); out[key] = null; } catch (error) { out[key] = error.message; }
+  }
   out.optsValid = parseOptions('{"recordType":"MX","expected":"mail"}');
 
   // --- checkPush ----------------------------------------------------------
@@ -481,12 +481,12 @@ const checks = await (await mf.dispatchFetch(`${origin}/__checks`)).json();
 // --- parseOptions -----------------------------------------------------------
 // 解析选项 / Parse options
 
-console.log('\nparseOptions: {} for anything unreadable, never a throw\n');
+console.log('\nparseOptions: empty columns only; invalid stored objects throw\n');
 eq("'' -> {}", checks.optsEmpty, {});
 eq('null -> {}', checks.optsNullish, {});
-eq("'null' -> {}", checks.optsNullText, {});
-eq("'[]' -> {} (an array is not an options object)", checks.optsArrayText, {});
-eq("'not json' -> {}", checks.optsCorrupt, {});
+eq("'null' is rejected", checks.optsNullText, 'parseOptions: options_json must contain a plain object');
+eq("'[]' is rejected", checks.optsArrayText, 'parseOptions: options_json must contain a plain object');
+eq("invalid JSON is rejected", checks.optsCorrupt, 'parseOptions: options_json contains invalid JSON');
 eq('valid json -> the object', checks.optsValid, { recordType: 'MX', expected: 'mail' });
 
 // --- checkPush --------------------------------------------------------------
@@ -1119,6 +1119,16 @@ console.log('\nmonitor API: malformed bodies are 400, not 500\n');
     }, 'POST', auth),
   );
   check('a 256-character keyword is accepted', boundedKeyword.status === 201, boundedKeyword);
+  const keywordPath = `/api/monitors/${boundedKeyword.body.id}`;
+  const keywordRow = async () => (await (await mf.getD1Database('DB')).prepare('SELECT keyword FROM monitors WHERE id=?').bind(boundedKeyword.body.id).first()).keyword;
+  eq('omitted keyword update succeeds', (await readJson(await post(keywordPath, { name: 'Renamed keyword' }, 'PUT', auth))).status, 200);
+  eq('omitted keyword preserves the assertion', await keywordRow(), 'k'.repeat(256));
+  eq('null keyword update succeeds', (await readJson(await post(keywordPath, { keyword: null }, 'PUT', auth))).status, 200);
+  eq('explicit null clears the assertion', await keywordRow(), null);
+  await post(keywordPath, { keyword: 'replacement' }, 'PUT', auth);
+  eq('a string replaces the assertion', await keywordRow(), 'replacement');
+  await post(keywordPath, { keyword: '' }, 'PUT', auth);
+  eq('empty keyword clears the assertion', await keywordRow(), '');
 
   // Omitting all three still takes the defaults, which is what every client does.
   // 省略三个字段仍使用默认值，符合现有客户端行为。

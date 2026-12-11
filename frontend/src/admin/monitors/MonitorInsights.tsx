@@ -67,12 +67,19 @@ function PerformanceCard({ monitors }: { monitors: OverviewMonitor[] }) {
 
   const { points, bands } = useMemo(() => {
     if (view === 'recent') {
-      const pts: TrendPoint[] = recent.map((b) => ({
+      const pts: TrendPoint[] = recent.buckets.map((b) => ({
         t: b.t,
         value: b.avg,
-        note: b.failures ? t('failedNote', { n: b.failures, total: b.checks }) : undefined,
+        note: b.checks > 0 ? t('failedNote', { n: b.failures, total: b.checks }) : undefined,
+        noteTone: b.failures > 0 ? 'danger' : 'muted',
       }));
-      return { points: pts, bands: mergeBands(recent.filter((b) => b.failures > 0).map((b) => b.t), 60) };
+      return {
+        points: pts,
+        bands: mergeBands(
+          recent.buckets.filter((b) => b.failures > 0).map((b) => b.t),
+          recent.bucketSec,
+        ),
+      };
     }
     if (view === 'daysLatency') {
       return { points: days.map((d) => ({ t: d.t, value: d.latency })), bands: [] };

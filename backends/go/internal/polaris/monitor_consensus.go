@@ -201,6 +201,13 @@ func (a *App) probeNodeState(ctx context.Context, m, node Object, now int64) (Ob
 func (a *App) probeNodeSamples(ctx context.Context, m, node Object, now int64) ([]Object, error) {
 	kind, field := "probe_sample", "node_id"
 	if str(node, "type") == "agent" {
+		live, err := a.store.get(ctx, "machine", str(node, "agent_id"))
+		if err != nil {
+			return nil, err
+		}
+		if contains(stringsOf(live["capabilities"]), directMonitorProbeCapability) {
+			return a.directMonitorSamples(ctx, m, str(node, "agent_id"), now)
+		}
 		kind, field = "probe_job", "agent_id"
 	}
 	s := a.store
@@ -209,7 +216,7 @@ func (a *App) probeNodeSamples(ctx context.Context, m, node Object, now int64) (
 		query += ` AND ` + s.jsonField("state") + `='completed'`
 	}
 	query += ` ORDER BY CAST(` + s.jsonField("scheduled_at") + ` AS BIGINT) DESC LIMIT 120`
-	rows, err := s.db.QueryContext(ctx, s.query(query), kind, str(m, "id"), probeNodeID(node), sourceVersion(m), now-86400)
+	rows, err := s.db.QueryContext(ctx, s.query(query), kind, str(m, "id"), probeNodeID(node), sourceVersion(m, str(node, "agent_id")), now-86400)
 	if err != nil {
 		return nil, err
 	}
@@ -337,11 +344,11 @@ func (a *App) runConsensusRound(ctx context.Context, m Object, now int64) error 
 				if e != nil {
 					return e
 				}
-				if current == nil || !boolean(current["active"]) || sourceVersion(current) != sourceVersion(m) {
+				if current == nil || !boolean(current["active"]) || sourceVersion(current, "") != sourceVersion(m, "") {
 					return failure("monitor_changed", 409)
 				}
 				id := fmt.Sprintf("%s:server:%d", str(m, "id"), slot)
-				return t.put("probe_sample", id, Object{"monitor_id": m["id"], "node_id": "server", "scheduled_at": slot, "source_version": sourceVersion(m), "observed_at": now, "status": primary.Status, "latency_ms": primary.LatencyMs})
+				return t.put("probe_sample", id, Object{"monitor_id": m["id"], "node_id": "server", "scheduled_at": slot, "source_version": sourceVersion(m, ""), "observed_at": now, "status": primary.Status, "latency_ms": primary.LatencyMs})
 			})
 			if err != nil {
 				return err
@@ -387,11 +394,11 @@ func (a *App) runConsensusRound(ctx context.Context, m Object, now int64) error 
 		}
 	}
 	consensus := probeConsensus(str(options(m), "check_consensus"), samples)
-	previous, err := a.store.get(ctx, "live", str(m, "id"))
+	previous, err := a.validLive(ctx, str(m, "id"))
 	if err != nil {
 		return err
 	}
-	if integer(previous, "consensus_round") == round && str(previous, "consensus_version") == sourceVersion(m) && integer(consensus, "status") != 4 {
+	if integer(previous, "consensus_round") == round && str(previous, "consensus_version") == sourceVersion(m, "") && integer(consensus, "status") != 4 {
 		return nil
 	}
 	message := fmt.Sprintf("%s: %d/%d nodes down", str(options(m), "check_consensus"), integer(consensus, "down_nodes"), integer(consensus, "valid_nodes"))
@@ -399,10 +406,10 @@ func (a *App) runConsensusRound(ctx context.Context, m Object, now int64) error 
 		message = "probe nodes unavailable: " + strings.Join(reasons, ", ")
 	}
 	snapshot := clone(m)
-	if integer(previous, "consensus_round") == round && str(previous, "consensus_version") == sourceVersion(m) && integer(previous, "st") == 4 && str(previous, "msg") == message {
+	if integer(previous, "consensus_round") == round && str(previous, "consensus_version") == sourceVersion(m, "") && integer(previous, "st") == 4 && str(previous, "msg") == message {
 		return nil
 	}
-	snapshot["_consensus"] = Object{"round": round, "version": sourceVersion(m), "latency_ms": consensus["latency_ms"], "available": len(samples) > 0}
+	snapshot["_consensus"] = Object{"round": round, "version": sourceVersion(m, ""), "latency_ms": consensus["latency_ms"], "available": len(samples) > 0}
 	_, err = a.persistCheck(ctx, snapshot, CheckResult{Status: int(integer(consensus, "status")), LatencyMs: number(consensus["latency_ms"]), Message: message}, Object{}, false, owner)
 	return err
 }
@@ -410,6 +417,13 @@ func (a *App) runConsensusRound(ctx context.Context, m Object, now int64) error 
 func (a *App) enqueueProbeNode(ctx context.Context, m Object, agentID string, slot int64) error {
 	runID := fmt.Sprintf("%s:%s:%d", str(m, "id"), agentID, slot)
 	return a.store.mutate(ctx, func(t *transaction) error {
+		live, err := t.get("machine", agentID)
+		if err != nil {
+			return err
+		}
+		if contains(stringsOf(live["capabilities"]), directMonitorProbeCapability) {
+			return nil
+		}
 		existing, err := t.get("probe_job", runID)
 		if err != nil || existing != nil {
 			return err
@@ -418,11 +432,11 @@ func (a *App) enqueueProbeNode(ctx context.Context, m Object, agentID string, sl
 		if err != nil {
 			return err
 		}
-		if current == nil || !boolean(current["active"]) || sourceVersion(current) != sourceVersion(m) {
+		if current == nil || !boolean(current["active"]) || sourceVersion(current, agentID) != sourceVersion(m, agentID) {
 			return failure("monitor_changed", 409)
 		}
 		job := clone(m)
-		for k, v := range (Object{"run_id": runID, "monitor_id": m["id"], "monitor_name": m["name"], "agent_id": agentID, "probe_type": m["type"], "scheduled_at": slot, "source_version": sourceVersion(m), "state": "pending", "attempts": 0, "consumed": false}) {
+		for k, v := range (Object{"run_id": runID, "monitor_id": m["id"], "monitor_name": m["name"], "agent_id": agentID, "probe_type": m["type"], "scheduled_at": slot, "source_version": sourceVersion(m, agentID), "state": "pending", "attempts": 0, "consumed": false}) {
 			job[k] = v
 		}
 		return t.put("probe_job", runID, job)

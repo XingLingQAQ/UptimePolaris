@@ -623,11 +623,14 @@ func (a *App) monitorRoutes() {
 			if e != nil {
 				return e
 			}
+			if sourceVersion(saved, "") != sourceVersion(m, "") || str(saved, "agent_id") != str(m, "agent_id") {
+				if e = t.remove("live", id); e != nil {
+					return e
+				}
+			}
 			if str(saved, "type") != str(m, "type") && (str(saved, "type") == "push" || str(m, "type") == "push") {
-				for _, kind := range []string{"push", "live"} {
-					if e = t.remove(kind, id); e != nil {
-						return e
-					}
+				if e = t.remove("push", id); e != nil {
+					return e
 				}
 			}
 			return t.put("monitor", id, saved)
@@ -844,7 +847,7 @@ func (a *App) execute(ctx context.Context, m Object, force bool) (Object, error)
 		return nil, failure("probe_busy", 409)
 	}
 	defer func() { a.releaseMonitorLease(id, owner, time.Now().Unix()+integer(m, "interval_sec")) }()
-	previous, err := a.store.get(ctx, "live", id)
+	previous, err := a.validLive(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -864,7 +867,7 @@ func (a *App) persistCheck(ctx context.Context, m Object, primary CheckResult, a
 	}
 	maintenance := boolean(maintenance(settings)["active"])
 	var live Object
-	event, notified := false, false
+	event, notified, liveReset := false, false, false
 	err = a.store.mutate(ctx, func(t *transaction) error {
 		if len(owners) > 0 {
 			result, e := t.tx.Exec(t.store.query(`UPDATE polaris_leases SET owner=owner WHERE id=? AND owner=? AND expires_at>?`), "monitor:"+id, owners[0], time.Now().Unix())
@@ -889,18 +892,16 @@ func (a *App) persistCheck(ctx context.Context, m Object, primary CheckResult, a
 		if _, e := decodeMonitorOptions(current); e != nil {
 			return e
 		}
-		if sourceVersion(current) != sourceVersion(m) {
+		if sourceVersion(current, "") != sourceVersion(m, "") {
 			return failure("monitor_changed", 409)
 		}
 		previous, e := t.get("live", id)
 		if e != nil {
 			return e
 		}
-		if previous != nil {
-			status, ok := previous["st"].(float64)
-			if !ok || status != 0 && status != 1 && status != 2 && status != 4 {
-				return fmt.Errorf("monitor %s has invalid live state", id)
-			}
+		if previous != nil && !validLiveState(previous) {
+			liveReset = true
+			previous = nil
 		}
 		if m["_source_observed_at"] != nil && (integer(m, "_source_observed_at") < integer(previous, "source_observed_at") ||
 			!passive && integer(m, "_source_observed_at") == integer(previous, "source_observed_at")) {
@@ -936,7 +937,11 @@ func (a *App) persistCheck(ctx context.Context, m Object, primary CheckResult, a
 		}
 		live["ts"], live["v"], live["code"], live["msg"], live["prev_st"] = observedAt, value, primary.StatusCode, message, settledMonitorStatus(previous)
 		if consensus := object(m["_consensus"]); consensus != nil {
-			live["consensus_round"], live["consensus_version"] = consensus["round"], consensus["version"]
+			if boolean(consensus["available"]) {
+				live["consensus_round"], live["consensus_version"] = consensus["round"], consensus["version"]
+			} else if previous["consensus_round"] != nil {
+				live["consensus_round"], live["consensus_version"] = previous["consensus_round"], previous["consensus_version"]
+			}
 			live["source_available"], live["v"] = consensus["available"], consensus["latency_ms"]
 			value = consensus["latency_ms"]
 		}
@@ -964,7 +969,7 @@ func (a *App) persistCheck(ctx context.Context, m Object, primary CheckResult, a
 		alertPending := boolean(previous["alert_pending"])
 		if status == 1 {
 			delete(live, "last_alert_at")
-			if alertPending {
+			if alertPending && previous["last_alert_at"] == nil {
 				wantNotify = false
 			}
 		} else if suppressed {
@@ -999,6 +1004,16 @@ func (a *App) persistCheck(ctx context.Context, m Object, primary CheckResult, a
 				return e
 			}
 		}
+		if liveReset {
+			eid, e := t.next("event")
+			if e != nil {
+				return e
+			}
+			ev := Object{"id": eid, "monitor_id": id, "monitor_name": current["name"], "from_status": nil, "status": 4, "message": "live state reset: invalid stored status", "created_at": now}
+			if e = t.put("event", fmt.Sprint(eid), ev); e != nil {
+				return e
+			}
+		}
 		old := integer(previous, "st")
 		if previous == nil && status != 1 || previous != nil && old != int64(status) {
 			event = true
@@ -1006,7 +1021,7 @@ func (a *App) persistCheck(ctx context.Context, m Object, primary CheckResult, a
 			if e != nil {
 				return e
 			}
-			ev := Object{"id": eid, "monitor_id": id, "monitor_name": current["name"], "from_status": nil, "to_status": status, "message": message, "created_at": now}
+			ev := Object{"id": eid, "monitor_id": id, "monitor_name": current["name"], "from_status": nil, "status": status, "message": message, "created_at": now}
 			if previous != nil {
 				ev["from_status"] = old
 			}
@@ -1027,7 +1042,26 @@ func (a *App) persistCheck(ctx context.Context, m Object, primary CheckResult, a
 	if err != nil {
 		return nil, err
 	}
+	if liveReset {
+		slog.Warn("monitor live state reset", "event", "monitor_live_state_reset", "monitor", id, "reason", "invalid_live_status", "next_status", live["st"])
+	}
 	return Object{"ok": true, "monitor_id": id, "status": live["st"], "latencyMs": live["v"], "statusCode": live["code"], "message": live["msg"], "checked_at": live["ts"], "primary": primary, "event": event, "notified": notified, "maintenance": maintenance}, nil
+}
+
+func validLiveState(live Object) bool {
+	if live == nil {
+		return false
+	}
+	status, ok := live["st"].(float64)
+	return ok && (status == 0 || status == 1 || status == 2 || status == 4)
+}
+
+func (a *App) validLive(ctx context.Context, id string) (Object, error) {
+	live, err := a.store.get(ctx, "live", id)
+	if err != nil || live == nil || validLiveState(live) {
+		return live, err
+	}
+	return nil, nil
 }
 
 func (a *App) tick() {
@@ -1160,7 +1194,7 @@ func (a *App) passiveCheck(ctx context.Context, m Object) error {
 		}
 		if online != nil {
 			if *online {
-				previous, e := a.store.get(ctx, "live", id)
+				previous, e := a.validLive(ctx, id)
 				if e != nil {
 					return e
 				}
@@ -1174,7 +1208,10 @@ func (a *App) passiveCheck(ctx context.Context, m Object) error {
 				result.Status = 1
 				result.LatencyMs = number(live["cpu_usage"])
 				result.Message = str(live, "message")
-				result = a.evaluateAgentAlerts(ctx, m, live, result)
+				result, e = a.evaluateAgentAlerts(ctx, m, live, result)
+				if e != nil {
+					return e
+				}
 			} else {
 				result.Status = 0
 				result.Message = "agent is offline"

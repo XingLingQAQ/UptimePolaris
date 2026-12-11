@@ -1,5 +1,6 @@
 import { requestJson } from '@/api/client';
 import { publicApiUrl } from '@/api/public-url';
+import { useApiErrorMessage } from '@/api/useApiErrorMessage';
 import { MULTI_NODE_COLORS, type MultiNodeSeriesItem } from '@/components/charts/MultiNodeLatencyChart';
 import { Segmented } from '@/components/ui/Segmented';
 import { useLocale } from '@/i18n/IntlProvider';
@@ -31,13 +32,15 @@ export function OutboundLatencyCard({
   className?: string;
 }) {
   const t = useTranslations('presentation');
+  const subT = useTranslations('subscriptions');
+  const apiErrorMessage = useApiErrorMessage();
   const { locale } = useLocale();
   const { resolvedTheme } = useTheme();
   const dark = resolvedTheme === 'dark';
   const [range, setRange] = useState<LatencyRange>('24h');
   const [hiddenIds, setHiddenIds] = useState<Set<string>>(() => new Set());
 
-  const { data, isLoading } = useSWR<PublicAgentLatencySeries[]>(
+  const { data, error, isLoading, mutate } = useSWR<PublicAgentLatencySeries[]>(
     agentId ? publicApiUrl(`/api/public/agents/${encodeURIComponent(agentId)}/latency?range=${range}`) : null,
     async (url: string) => {
       const raw = await requestJson<unknown>(url);
@@ -84,7 +87,7 @@ export function OutboundLatencyCard({
     [series],
   );
 
-  if (!agentId || (!isLoading && targets.length === 0)) return null;
+  if (!agentId || (!isLoading && !error && targets.length === 0)) return null;
 
   const formatX = (sec: number) =>
     range === '7d'
@@ -108,9 +111,22 @@ export function OutboundLatencyCard({
         </div>
       </div>
 
+      {error ? (
+        <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/25 bg-danger/5 px-3.5 py-2.5 text-[12.5px] text-danger">
+          <span>{apiErrorMessage(error)}</span>
+          <button
+            type="button"
+            onClick={() => void mutate()}
+            className="font-medium underline underline-offset-4 hover:opacity-80"
+          >
+            {subT('retry')}
+          </button>
+        </div>
+      ) : null}
+
       {isLoading && targets.length === 0 ? (
         <div className="polaris-well h-[220px] animate-pulse rounded-xl" aria-hidden="true" />
-      ) : (
+      ) : targets.length > 0 ? (
         <>
           {/* Summary cards & legend toggles / 汇总卡片与图例筛选 */}
           <div className="mb-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
@@ -197,7 +213,7 @@ export function OutboundLatencyCard({
             </div>
           )}
         </>
-      )}
+      ) : null}
     </section>
   );
 }

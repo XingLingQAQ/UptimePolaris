@@ -109,11 +109,11 @@ export async function runSubscription(env: Env, id: string, force = false, trans
       try { await store.commitRun(subscription, token, writes); } catch (error) { run.updatedItems = offset; throw error; }
       if (Date.now() >= deadline && checkpoint.offset < parsed.items.length) throw new SubscriptionError('subscription_budget_deferred', 503);
     }
-    if (parsed.complete && !failures.some(failure => failure.requestId === config.descriptor.items.request)) {
+    if (parsed.complete === true && !failures.some(failure => failure.requestId === config.descriptor.items.request)) {
       const removed = previous.filter(item => !seen.has(item.sourceItemId) && item.removedAt === null);
       for (let offset = 0; offset < removed.length; offset += 25) await store.commitRun(subscription, token, removed.slice(offset, offset + 25).flatMap(item => [...store.guardItem(item), store.itemWrite({ ...item, removedAt: now, freshness: 'removed', displayStatus: 'unknown', baseline: false })]));
     }
-    run.state = failures.length || parsed.issues.length ? 'partial' : 'ready';
+    run.state = !parsed.complete || failures.length || parsed.issues.length ? 'partial' : 'ready';
     run.error = failures[0]?.code ?? parsed.issues[0]?.code ?? null;
     committed = true;
   } catch (error) {

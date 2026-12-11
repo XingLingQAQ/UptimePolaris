@@ -6,7 +6,7 @@ import { effectiveCheckType, effectiveStream } from '@/components/ai/performance
 import { CustomLayoutBlock } from '@/components/layout/CustomLayoutBlocks';
 import { LayoutBlockWrapper } from '@/components/layout/LayoutBlockWrapper';
 import { usePreviewInteraction } from '@/config/preview-draft';
-import { isCustomBlockType, normalizePageLayout, type PageLayoutBlock, type PageLayoutConfig } from '@/lib/page-layout';
+import { isCustomBlockType, normalizePageLayout, type PageLayoutBlock } from '@/lib/page-layout';
 import { Drawer, Modal } from '@/components/ui/MotionOverlays';
 import { toast } from '@/components/ui/toast';
 import { Button, DrawerBody, DrawerContent, DrawerHeader, ModalBody, ModalContent, ModalFooter, ModalHeader, Skeleton } from '@heroui/react';
@@ -37,18 +37,6 @@ type Confirmation =
 
 const SORT_KEY = 'uptime-polaris.ai.sort';
 
-const FALLBACK_ADMIN_AI_LAYOUT: PageLayoutConfig = {
-  version: 1,
-  preset: 'default',
-  list: {
-    blocks: [
-      { id: 'ai_stats', type: 'ai_stats', visible: true, collapsed: false },
-      { id: 'ai_channels', type: 'ai_channels', visible: true, collapsed: false },
-      { id: 'ai_models_table', type: 'ai_models_table', visible: true, collapsed: false },
-    ],
-  },
-};
-
 function storedSort(): AiSort {
   try {
     const value = localStorage.getItem(SORT_KEY);
@@ -68,14 +56,10 @@ export function AiPage() {
   const interval = useConsoleRefreshInterval();
   const feature = usePresentation();
   const enabled = feature.data?.config.aiEnabled === true;
-  const panelLayout = typeof usePanelLayout === 'function' ? usePanelLayout('admin_ai') : FALLBACK_ADMIN_AI_LAYOUT;
-  const preview = typeof usePreviewInteraction === 'function'
-    ? usePreviewInteraction('admin_ai')
-    : { isPreview: false, kind: null, draft: null, selectedBlockId: null, hoveredBlockId: null, selectBlock: () => {} };
+  const panelLayout = usePanelLayout('admin_ai');
+  const preview = usePreviewInteraction('admin_ai');
   const effectiveLayout = useMemo(
-    () => (typeof normalizePageLayout === 'function'
-      ? normalizePageLayout('admin_ai', preview.draft?.pageLayout ?? panelLayout)
-      : panelLayout),
+    () => normalizePageLayout('admin_ai', preview.draft?.pageLayout ?? panelLayout),
     [preview.draft?.pageLayout, panelLayout],
   );
   const layoutBlocks = effectiveLayout.list?.blocks ?? [];
@@ -210,26 +194,26 @@ export function AiPage() {
   const runBulk = (op: AiBulkOp, models: AiModel[]) =>
     run('bulk', async () => {
       const targets = bulkTargets(models, op);
-      const failed: string[] = [];
+      const failedById = new Map<string, string>();
       setBulkProgress({ done: 0, total: targets.length });
       for (const [index, model] of targets.entries()) {
         try {
           if (op === 'delete') await aiApi.remove('models', model.id, model.revision);
           else await replaceModel((await aiApi.updateModel(model.id, modelUpdate(model, BULK_PATCH[op]))).model);
         } catch {
-          failed.push(model.name);
+          failedById.set(model.id, model.name);
         }
         setBulkProgress({ done: index + 1, total: targets.length });
       }
       setBulkProgress(null);
       if (op === 'delete') {
-        const removed = targets.filter((model) => !failed.includes(model.name)).map((model) => model.id);
-        await resource.mutate((previous) => previous && { ...previous, models: previous.models.filter((model) => !removed.includes(model.id)) }, { revalidate: false });
+        const removedIds = new Set(targets.filter((model) => !failedById.has(model.id)).map((model) => model.id));
+        await resource.mutate((previous) => previous && { ...previous, models: previous.models.filter((model) => !removedIds.has(model.id)) }, { revalidate: false });
       }
-      setSelected(new Set(targets.filter((model) => failed.includes(model.name)).map((model) => model.id)));
+      setSelected(new Set(failedById.keys()));
       refresh();
-      const done = targets.length - failed.length;
-      if (failed.length) setOperationError(t('bulkPartial', { done, failed: failed.length, names: failed.slice(0, 3).join('、') }));
+      const done = targets.length - failedById.size;
+      if (failedById.size) setOperationError(t('bulkPartial', { done, failed: failedById.size, names: [...failedById.values()].slice(0, 3).join('、') }));
       else toast.success(t('bulkDone', { count: done }));
     });
 

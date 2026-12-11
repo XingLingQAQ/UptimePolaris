@@ -2,18 +2,24 @@ import { dualStack } from '../../../../../shared/host-monitor';
 import { hostSQL, trafficWrite } from './host-monitor';
 import type { Agent, Env } from '../../types';
 import { getDB, withDBScope } from '../db/factory';
-import { agentSummaryWrites, writeAgentHistory } from './history';
+import { agentSummaryWrites, pendingAgentHistory, writeAgentHistory } from './history';
 import type { DBAdapter } from '../db/adapter';
 import { agentLiveSQL } from '../db/sql/agent';
 import { invalidateVisibilityRevisionCache, visibilityRevisionWrite } from '../public/cache';
-import { asBasicReportParams, asReportParams, type AgentRpcFrame } from './protocol';
+import { asBasicReportParams, asReportParams, parseDirectLatencySamples, type AgentRpcFrame } from './protocol';
 import { invalidateAgentTokenCache } from './registry';
+import { submitDirectLatencyResults } from './direct-latency';
+import type { LatencyResults } from '../../../../../shared/agent-latency';
+import { parseDirectMonitorProbeSamples } from '../../../../../shared/agent-monitor-probes';
+import { submitDirectMonitorProbeResults } from './direct-monitor-probes';
 
 export function isSupportedFrame(frame: unknown): frame is AgentRpcFrame {
   if (!frame || typeof frame !== 'object') return false;
   const value = frame as AgentRpcFrame;
   if (value.method === 'basicReport') return asBasicReportParams(value.params) !== null;
   if (value.method === 'report') return asReportParams(value.params) !== null;
+  if (value.method === 'latency_results') return parseDirectLatencySamples(value.params, Math.floor(Date.now() / 1000)) !== null;
+  if (value.method === 'probe_results') return parseDirectMonitorProbeSamples(value.params) !== null;
   return value.method === 'event';
 }
 
@@ -21,7 +27,9 @@ export async function dispatchRpc(
   env: Env,
   monitor: Agent,
   msg: AgentRpcFrame,
-): Promise<{ ack: boolean; ignored: boolean; deferred?: boolean }> {
+): Promise<{ ack: boolean; ignored: boolean; deferred?: boolean } & Partial<LatencyResults>> {
+  if (msg?.method === 'latency_results') return { ack: true, ignored: false, ...await submitDirectLatencyResults(env, monitor, msg.params) };
+  if (msg?.method === 'probe_results') return { ack: true, ignored: false, ...await submitDirectMonitorProbeResults(env, monitor, msg.params) };
   if (!isSupportedFrame(msg)) return { ack: false, ignored: false };
   switch (msg.method) {
     case 'basicReport': {
@@ -135,8 +143,10 @@ async function handleReport(
   return withDBScope(env, async scopedEnv => {
     const result = await withAgentWrite(scopedEnv, agentId, db => persistReport(db, agentId, p));
     if (result?.visibilityChanged) invalidateVisibilityRevisionCache(scopedEnv);
-    if (!result || (!result.advanced && result.inserted.length === 0)) return false;
-    writeAgentHistory(scopedEnv, agentId, p, result.advanced, result.inserted);
+    if (!result) return false;
+    const pending = await pendingAgentHistory(getDB(scopedEnv), agentId, result.summaries);
+    if (!result.advanced && pending.length === 0) return false;
+    await writeAgentHistory(scopedEnv, agentId, p, result.advanced, pending);
     return true;
   });
 }
@@ -153,8 +163,8 @@ async function persistReport(
   const observedAt = p.observed_at;
   const history = agentSummaryWrites(db.type, agentId, p, now);
   if (previous.reported_at !== null && observedAt <= previous.reported_at) {
-    const counts = await writeBatch(db, history);
-    return { advanced: false, inserted: history.filter((_, i) => counts[i] > 0).map(write => write.row), visibilityChanged: false };
+    await writeBatch(db, history);
+    return { advanced: false, summaries: history.map(write => write.row), visibilityChanged: false };
   }
   const interfacesJson = p.interfaces == null ? null : JSON.stringify(p.interfaces);
   const mountsJson = p.mounts == null ? null : JSON.stringify(p.mounts);
@@ -196,7 +206,7 @@ async function persistReport(
   const counts = await writeBatch(db, [...traffic, write, ...history, ...revision]);
   return {
     advanced: counts[traffic.length] > 0,
-    inserted: history.filter((_, i) => counts[traffic.length + 1 + i] > 0).map(write => write.row),
+    summaries: history.map(write => write.row),
     visibilityChanged: revision.length > 0,
   };
 }

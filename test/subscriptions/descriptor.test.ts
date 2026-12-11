@@ -111,6 +111,23 @@ test('duplicate IDs do not silently attach state to the wrong item', () => {
   assert.equal(result.issues[0].code, 'subscription_item_duplicate');
 });
 
+test('skipped items make the catalog incomplete even when issue output is capped', () => {
+  const data = kuma([1, 2]);
+  data.heartbeats.heartbeatList['1'] = Array(10001).fill(data.heartbeats.heartbeatList['1'][0]);
+  const limited = parseSubscriptionResponses(KUMA_SUBSCRIPTION, data, now);
+  assert.equal(limited.complete, false);
+  assert.deepEqual(limited.items.map(item => item.sourceItemId), ['2']);
+  assert.equal(limited.issues[0].code, 'subscription_limit_exceeded');
+
+  const noisy = kuma([2, 1]);
+  noisy.heartbeats.heartbeatList['2'] = Array(101).fill({ status: 99, time: '2026-11-19 23:59:00', ping: null });
+  noisy.heartbeats.heartbeatList['1'] = data.heartbeats.heartbeatList['1'];
+  const capped = parseSubscriptionResponses(KUMA_SUBSCRIPTION, noisy, now);
+  assert.equal(capped.issues.length, 100);
+  assert.equal(capped.issues.some(issue => issue.code === 'subscription_limit_exceeded'), false);
+  assert.equal(capped.complete, false);
+});
+
 test('source update time is not a snapshot observation time', () => {
   const result = parseSubscriptionResponses(STATUSPAGE_SUBSCRIPTION, { status: { components: [
     { id: 'group', name: 'Group', group: true },
@@ -120,6 +137,22 @@ test('source update time is not a snapshot observation time', () => {
   assert.equal(result.items[0].observation?.observedAt, null);
   assert.equal(result.items[0].observation?.changedAt, Date.parse('2020-01-01T00:00:00Z') / 1000);
   assert.equal(result.items[0].observation?.fetchedAt, now);
+});
+
+test('ambiguous snapshot joins are incomplete and numeric IDs stay decimal', () => {
+  const descriptor = structuredClone(KUMA_SUBSCRIPTION);
+  descriptor.observations = {
+    mode: 'snapshot', request: 'heartbeats', path: '$.rows',
+    join: { path: '$.id' }, status: { path: '$.status', map: { '1': 'up' } },
+  };
+  const result = parseSubscriptionResponses(descriptor, {
+    catalog: kuma([1000000]).catalog,
+    heartbeats: { rows: [{ id: 1000000, status: 1 }, { id: 1000000, status: 1 }] },
+  }, now);
+  assert.equal(result.complete, false);
+  assert.equal(result.items.length, 0);
+  assert.equal(result.issues[0].code, 'subscription_join_ambiguous');
+  assert.equal(result.issues[0].itemId, '1000000');
 });
 
 test('unknown statuses are visible issues, not healthy fallback values', () => {

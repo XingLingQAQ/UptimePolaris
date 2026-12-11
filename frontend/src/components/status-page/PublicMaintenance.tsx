@@ -43,7 +43,7 @@ export function PublicMaintenance() {
         const preview = new URLSearchParams(window.location.search).get(
           'preview',
         );
-        if (state.active && (preview === 'monitor' || preview === 'agent')) {
+        if (state.active && (preview === 'monitor' || preview === 'agent' || preview === 'ai')) {
           const previewResponse = await fetch(
             `/api/public/config?preview=${preview}`,
             { cache: 'no-store' },

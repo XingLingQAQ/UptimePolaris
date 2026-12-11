@@ -1,7 +1,7 @@
 import { CustomLayoutBlock } from '@/components/layout/CustomLayoutBlocks';
 import { LayoutBlockWrapper } from '@/components/layout/LayoutBlockWrapper';
 import { usePreviewInteraction } from '@/config/preview-draft';
-import { isCustomBlockType, normalizePageLayout, type PageLayoutBlock, type PageLayoutConfig } from '@/lib/page-layout';
+import { isCustomBlockType, normalizePageLayout, type PageLayoutBlock } from '@/lib/page-layout';
 import { loadTone, percentOf } from '@/lib/resource-metrics';
 import { usePanelLayout } from '../settings/panel-layouts-api';
 import { AnimatePresence, LayoutGroup, motion, useIsPresent } from 'framer-motion';
@@ -65,7 +65,6 @@ import { StatusPill } from '../monitors/MonitorIndicators';
 import { AddAgentPanel } from './AddAgentPanel';
 import { AgentManagementGate } from './AgentManagementGate';
 import { AgentCommandsDialog } from './AgentCommandsDialog';
-import { AgentDetailDialog } from './AgentDetailDialog';
 import { AgentEditDrawer } from './AgentEditDrawer';
 import { AgentVersionPopover } from './AgentVersionPopover';
 import { agentsApi } from './api';
@@ -105,18 +104,6 @@ type BatchResultRow = { id: string; name: string; ok: boolean; error?: string };
 type BatchResultState = { action: BatchCommandAction; rows: BatchResultRow[] };
 type UpgradeProgress = { queuedAt: number; state: 'pending' | 'leased' };
 type AgentSortKey = 'default' | 'cpu' | 'memory' | 'disk' | 'latency' | 'load' | 'uptime';
-
-const FALLBACK_ADMIN_AGENTS_LAYOUT: PageLayoutConfig = {
-  version: 1,
-  preset: 'default',
-  list: {
-    blocks: [
-      { id: 'fleet_stats', type: 'fleet_stats', visible: true, collapsed: false },
-      { id: 'region_distribution', type: 'region_distribution', visible: false, collapsed: false },
-      { id: 'agent_table', type: 'agent_table', visible: true, collapsed: false },
-    ],
-  },
-};
 
 function agentLatencyMs(agent: FleetAgent): number | null {
   const summaries = agent.latency_summaries;
@@ -166,14 +153,10 @@ function AgentFleetPage() {
   const [sortBy, setSortBy] = useState<AgentSortKey>('default');
   const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const panelLayout = typeof usePanelLayout === 'function' ? usePanelLayout('admin_agents') : FALLBACK_ADMIN_AGENTS_LAYOUT;
-  const preview = typeof usePreviewInteraction === 'function'
-    ? usePreviewInteraction('admin_agents')
-    : { isPreview: false, kind: null, draft: null, selectedBlockId: null, hoveredBlockId: null, selectBlock: () => {} };
+  const panelLayout = usePanelLayout('admin_agents');
+  const preview = usePreviewInteraction('admin_agents');
   const effectiveLayout = useMemo(
-    () => (typeof normalizePageLayout === 'function'
-      ? normalizePageLayout('admin_agents', preview.draft?.pageLayout ?? panelLayout)
-      : panelLayout),
+    () => normalizePageLayout('admin_agents', preview.draft?.pageLayout ?? panelLayout),
     [preview.draft?.pageLayout, panelLayout],
   );
 
@@ -191,7 +174,6 @@ function AgentFleetPage() {
   const navigate = useNavigate();
   const [addOpen, setAddOpen] = useState(false);
   const [installing, setInstalling] = useState<FleetAgent | null>(null);
-  const [detail, setDetail] = useState<FleetAgent | null>(null);
   const [commandAgentId, setCommandAgentId] = useState<string | null>(null);
   const [editing, setEditing] = useState<FleetAgent | null>(null);
   const [batchRunning, setBatchRunning] = useState<BatchCommandAction | null>(null);
@@ -877,7 +859,6 @@ function AgentFleetPage() {
         })}
       </div>
 
-      <AgentDetailDialog agent={detail} onClose={() => setDetail(null)} onEdit={(agent) => { setDetail(null); setEditing(agent); }} />
       {agents?.filter(agent => agent.id === commandAgentId).map(agent => <AgentCommandsDialog key={agent.id} agent={agent} onClose={() => setCommandAgentId(null)} onCommandsLoaded={noteCommands} onUpdated={load} />)}
       {editing ? <AgentEditDrawer key={editing.id} agent={editing} onClose={() => { setEditing(null); void taxonomy.load(); }} onUpdated={() => { void load(); void taxonomy.load(); }} /> : null}
 

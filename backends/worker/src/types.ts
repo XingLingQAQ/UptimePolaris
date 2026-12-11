@@ -230,16 +230,20 @@ export interface OptionsByType {
 /** Default resolver for JSON-format DoH queries. / JSON 格式 DoH 查询的默认解析器。 */
 export const DEFAULT_DOH_RESOLVER = 'https://cloudflare-dns.com/dns-query';
 
-/** Reads an option object; absent, malformed or non-object JSON yields {}. Does not validate fields. / 读取选项对象；缺失、格式错误或非对象 JSON 返回 {}，不验证字段。 */
+/** Nullable columns may be empty; stored options must otherwise be JSON objects. / 可空列允许空值，其余选项必须是 JSON 对象。 */
 export function parseOptions<T>(json: string | null | undefined): T {
-  if (!json) return {} as T;
+  if (json === null || json === undefined || json === '') return {} as T;
+  if (typeof json !== 'string') throw new Error('parseOptions: options_json must be a JSON string');
+  let value: unknown;
   try {
-    const v = JSON.parse(json) as unknown;
-    if (typeof v !== 'object' || v === null || Array.isArray(v)) return {} as T;
-    return v as T;
+    value = JSON.parse(json);
   } catch {
-    return {} as T;
+    throw new Error('parseOptions: options_json contains invalid JSON');
   }
+  if (value === null || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) {
+    throw new Error('parseOptions: options_json must contain a plain object');
+  }
+  return value as T;
 }
 
 export const UP = 1;

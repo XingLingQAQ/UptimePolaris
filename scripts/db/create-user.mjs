@@ -1,6 +1,6 @@
 /** Create or update an operator account. / 创建或更新管理员账号。 */
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { wrangler } from '../wrangler-cli.mjs';
@@ -44,11 +44,24 @@ const target = remote ? '--remote' : '--local';
 function run(sql) {
   const dir = mkdtempSync(join(tmpdir(), 'uptime-polaris-user-'));
   const file = join(dir, 'user.sql');
-  writeFileSync(file, sql, 'utf8');
-  execFileSync(
-    ...wrangler(['d1', 'execute', 'DB', target, `--file=${file}`, '--yes']),
-    { stdio: 'inherit' },
-  );
+  let failed = false;
+  try {
+    writeFileSync(file, sql, 'utf8');
+    execFileSync(
+      ...wrangler(['d1', 'execute', 'DB', target, `--file=${file}`, '--yes']),
+      { stdio: 'inherit' },
+    );
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch (error) {
+      if (!failed) throw error;
+      console.error('[user] Could not remove temporary SQL directory:', error);
+    }
+  }
 }
 
 /** The same encoded format backends/worker/src/lib/auth/service.ts verifies: pbkdf2$iters$salt$hash. / 使用 backends/worker/src/lib/auth/service.ts 校验的相同编码格式。 */
@@ -116,6 +129,8 @@ ON CONFLICT(username) DO UPDATE SET
   updated_at           = excluded.updated_at,
   failed_count         = 0,
   locked_until         = 0;
+DELETE FROM sessions WHERE user_id = (SELECT id FROM users WHERE username = '${normalized}');
+DELETE FROM auth_two_factor_challenges WHERE user_id = (SELECT id FROM users WHERE username = '${normalized}');
 UPDATE auth_setup_state SET completed=1, claim_id=NULL
 WHERE id=1 AND EXISTS (SELECT 1 FROM users);
 `;

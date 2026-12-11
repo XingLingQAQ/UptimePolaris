@@ -24,7 +24,7 @@ const d1 = {
   update: `UPDATE monitors SET
        name = COALESCE(?, name), type = ?, target = ?,
        method = COALESCE(?, method), expected_status = COALESCE(?, expected_status),
-       keyword = COALESCE(?, keyword), interval_sec = COALESCE(?, interval_sec),
+       keyword = ?, interval_sec = COALESCE(?, interval_sec),
        timeout_ms = COALESCE(?, timeout_ms), warn_days = COALESCE(?, warn_days),
        check_ssl = ?, check_domain = ?, check_dns = ?,
        options_json = ?, push_token = ?, agent_id = ?, is_public = COALESCE(?, is_public),
@@ -77,7 +77,7 @@ const postgres: MonitorSQL = {
   insert: `INSERT INTO monitors (id,name,type,target,method,expected_status,keyword,interval_sec,timeout_ms,warn_days,check_ssl,check_domain,check_dns,options_json,push_token,agent_id,is_public,group_id,active,created_at,updated_at)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,1,$19,$20)`,
   update: `UPDATE monitors SET name=COALESCE($1,name), type=$2, target=$3,
-    method=COALESCE($4,method), expected_status=COALESCE($5,expected_status), keyword=COALESCE($6,keyword),
+    method=COALESCE($4,method), expected_status=COALESCE($5,expected_status), keyword=$6,
     interval_sec=COALESCE($7,interval_sec), timeout_ms=COALESCE($8,timeout_ms), warn_days=COALESCE($9,warn_days),
     check_ssl=$10, check_domain=$11, check_dns=$12, options_json=$13, push_token=$14, agent_id=$15,
     is_public=COALESCE($16,is_public), active=COALESCE($17,active), updated_at=$18 WHERE id=$19`,

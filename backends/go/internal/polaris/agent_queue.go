@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"golang.org/x/net/publicsuffix"
@@ -15,8 +16,21 @@ import (
 
 // 只比较影响探测的配置；结果领取和提交均据此拒绝过期任务。
 // Compare probe-relevant settings; both leasing and result submission use them to reject obsolete jobs.
-func sourceVersion(m Object) string {
-	return encode(project(m, []string{"type", "target", "method", "expected_status", "keyword", "timeout_ms", "interval_sec", "options_json", "check_ssl", "check_domain", "check_dns", "warn_days"}))
+func sourceVersion(m Object, agentID string) string {
+	parts := make([]string, 0, 14)
+	for _, key := range []string{"type", "target", "method", "expected_status", "keyword", "timeout_ms", "interval_sec", "options_json", "check_ssl", "check_domain", "check_dns", "warn_days"} {
+		value := ""
+		if m[key] != nil {
+			value = fmt.Sprint(m[key])
+		}
+		parts = append(parts, value)
+	}
+	if agentID == "" {
+		parts = append(parts, "server", "server")
+	} else {
+		parts = append(parts, "agent", agentID)
+	}
+	return digest(strings.Join(parts, "\x1f"))
 }
 func (a *App) scheduleAgentProbe(ctx context.Context, m Object) error {
 	if multiProbe(m) {
@@ -36,7 +50,21 @@ func (a *App) scheduleAgentProbe(ctx context.Context, m Object) error {
 		return e
 	}
 	defer a.store.release(context.Background(), "monitor:"+str(m, "id"), owner, now+1)
-	jobs, e := a.store.queueDocuments(ctx, a.store.db, "probe_job", "monitor_id", str(m, "id"), true, sourceVersion(m), 128)
+	live, e := a.store.get(ctx, "machine", agentID)
+	if e != nil {
+		return e
+	}
+	if contains(stringsOf(live["capabilities"]), directMonitorProbeCapability) {
+		state, err := a.probeNodeState(ctx, m, Object{"type": "agent", "agent_id": agentID}, now)
+		if err != nil {
+			return err
+		}
+		if state["reason"] != nil {
+			return nil
+		}
+		return a.completeDirectMonitorProbe(ctx, m, agentID, now)
+	}
+	jobs, e := a.store.queueDocuments(ctx, a.store.db, "probe_job", "monitor_id", str(m, "id"), true, sourceVersion(m, agentID), 128)
 	if e != nil {
 		return e
 	}
@@ -45,10 +73,6 @@ func (a *App) scheduleAgentProbe(ctx context.Context, m Object) error {
 		return err
 	}
 	agent, e := a.store.get(ctx, "agent", agentID)
-	if e != nil {
-		return e
-	}
-	live, e := a.store.get(ctx, "machine", agentID)
 	if e != nil {
 		return e
 	}
@@ -70,7 +94,7 @@ func (a *App) scheduleAgentProbe(ctx context.Context, m Object) error {
 		job["agent_id"] = agentID
 		job["probe_type"] = m["type"]
 		job["scheduled_at"] = scheduled
-		job["source_version"] = sourceVersion(m)
+		job["source_version"] = sourceVersion(m, agentID)
 		job["state"] = "pending"
 		job["attempts"] = 0
 		job["consumed"] = false
@@ -82,10 +106,10 @@ func (a *App) scheduleAgentProbe(ctx context.Context, m Object) error {
 // Mark results consumed after persistence; older observations must not overwrite live state.
 func (a *App) completeProbeJobs(ctx context.Context, m Object, jobs []Object, agentID string, now int64) error {
 	for _, job := range jobs {
-		if !(str(job, "monitor_id") == str(m, "id") && str(job, "state") == "completed" && !boolean(job["consumed"]) && str(job, "source_version") == sourceVersion(m)) {
+		if !(str(job, "monitor_id") == str(m, "id") && str(job, "state") == "completed" && !boolean(job["consumed"]) && str(job, "source_version") == sourceVersion(m, agentID)) {
 			continue
 		}
-		live, err := a.store.get(ctx, "live", str(m, "id"))
+		live, err := a.validLive(ctx, str(m, "id"))
 		if err != nil {
 			return err
 		}
@@ -314,7 +338,7 @@ func (a *App) leaseAgentQueue(ctx context.Context, t *transaction, agentID, kind
 			if e != nil {
 				return nil, e
 			}
-			if monitor == nil || str(monitor, "type") == "push" || str(monitor, "type") == "agent" || !boolean(monitor["active"]) || sourceVersion(monitor) != str(row, "source_version") {
+			if monitor == nil || str(monitor, "type") == "push" || str(monitor, "type") == "agent" || !boolean(monitor["active"]) || sourceVersion(monitor, agentID) != str(row, "source_version") {
 				row["state"] = "expired"
 				if e = t.put(kind, id, row); e != nil {
 					return nil, e
@@ -431,7 +455,7 @@ func (a *App) agentProbeResult(w http.ResponseWriter, r *http.Request) error {
 		if e != nil {
 			return e
 		}
-		if m == nil || str(m, "type") == "push" || str(m, "type") == "agent" || !boolean(m["active"]) || sourceVersion(m) != str(job, "source_version") {
+		if m == nil || str(m, "type") == "push" || str(m, "type") == "agent" || !boolean(m["active"]) || sourceVersion(m, str(agent, "id")) != str(job, "source_version") {
 			return failure("stale", 409)
 		}
 		observed := integer(b, "observed_at")

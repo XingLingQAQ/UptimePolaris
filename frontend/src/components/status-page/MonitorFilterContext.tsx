@@ -48,6 +48,17 @@ export function MonitorFilterProvider({ children }: { children: React.ReactNode 
 
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isInitialRef = useRef(true);
+  const pathnameRef = useRef(pathname);
+  pathnameRef.current = pathname;
+  const searchParamsRef = useRef(searchParams);
+  searchParamsRef.current = searchParams;
+
+  const cancelDebounce = useCallback(() => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+  }, []);
 
   const isFiltering = useMemo(() => {
     return Boolean(searchTerm.trim()) || filterStatus !== 'all' || searchInGroup;
@@ -55,7 +66,7 @@ export function MonitorFilterProvider({ children }: { children: React.ReactNode 
 
   const updateUrl = useCallback(
     (params: { search?: string; status?: MonitorFilterStatus; group?: boolean }) => {
-      const urlParams = new URLSearchParams(searchParams.toString());
+      const urlParams = new URLSearchParams(searchParamsRef.current.toString());
 
       if (params.search !== undefined) {
         if (params.search) {
@@ -82,33 +93,38 @@ export function MonitorFilterProvider({ children }: { children: React.ReactNode 
       }
 
       const queryString = urlParams.toString();
-      const newUrl = queryString ? `${pathname}?${queryString}` : pathname;
+      const currentPath = pathnameRef.current;
+      const newUrl = queryString ? `${currentPath}?${queryString}` : currentPath;
       void navigate(newUrl, { replace: true });
     },
-    [pathname, navigate, searchParams]
+    [navigate]
   );
 
   const setInputValue = useCallback(
     (value: string) => {
       setInputValueState(value);
+      cancelDebounce();
 
-      if (debounceTimerRef.current) {
-        clearTimeout(debounceTimerRef.current);
-      }
-
+      const scheduledPathname = pathnameRef.current;
       debounceTimerRef.current = setTimeout(() => {
+        debounceTimerRef.current = null;
+        if (pathnameRef.current !== scheduledPathname) return;
         setSearchTerm(value);
         if (!isInitialRef.current) {
           updateUrl({ search: value });
         }
       }, DEBOUNCE_DELAY);
     },
-    [updateUrl]
+    [cancelDebounce, updateUrl]
   );
 
   useEffect(() => {
     isInitialRef.current = false;
   }, []);
+
+  useEffect(() => {
+    cancelDebounce();
+  }, [pathname, cancelDebounce]);
 
   const setFilterStatus = useCallback(
     (status: MonitorFilterStatus) => {
@@ -132,13 +148,10 @@ export function MonitorFilterProvider({ children }: { children: React.ReactNode 
     setFilterStatusLocal('all');
     setSearchInGroupLocal(false);
 
-    if (debounceTimerRef.current) {
-      clearTimeout(debounceTimerRef.current);
-      debounceTimerRef.current = null;
-    }
+    cancelDebounce();
 
     updateUrl({ search: '', status: 'all', group: false });
-  }, [updateUrl]);
+  }, [cancelDebounce, updateUrl]);
 
   useEffect(() => {
     const urlSearchTerm = searchParams.get(SEARCH_PARAM) || '';
@@ -159,13 +172,7 @@ export function MonitorFilterProvider({ children }: { children: React.ReactNode 
     }
   }, [searchParams, searchTerm, inputValue, filterStatus, searchInGroup]);
 
-  useEffect(() => {
-    return () => {
-      if (debounceTimerRef.current) {
-        clearTimeout(debounceTimerRef.current);
-      }
-    };
-  }, []);
+  useEffect(() => cancelDebounce, [cancelDebounce]);
 
   return (
     <MonitorFilterContext.Provider

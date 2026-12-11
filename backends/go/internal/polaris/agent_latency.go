@@ -12,9 +12,67 @@ import (
 
 var latencySchema = []string{
 	`CREATE TABLE IF NOT EXISTS agent_latency_targets(id TEXT PRIMARY KEY,name TEXT NOT NULL,protocol TEXT NOT NULL CHECK(protocol IN ('tcp','icmp')),host TEXT NOT NULL,port INTEGER,interval_seconds INTEGER NOT NULL DEFAULT 60 CHECK(interval_seconds BETWEEN 15 AND 3600),timeout_ms INTEGER NOT NULL DEFAULT 3000 CHECK(timeout_ms BETWEEN 500 AND 15000),agent_ids TEXT NOT NULL DEFAULT '[]',is_public INTEGER NOT NULL DEFAULT 1 CHECK(is_public IN (0,1)),enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)),sort_order INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,CHECK((protocol='tcp' AND port BETWEEN 1 AND 65535 AND port IS NOT NULL) OR(protocol='icmp' AND port IS NULL)))`,
-	`CREATE TABLE IF NOT EXISTS agent_latency_samples(id TEXT PRIMARY KEY,target_id TEXT NOT NULL REFERENCES agent_latency_targets(id) ON DELETE CASCADE,agent_id TEXT NOT NULL,latency_ms DOUBLE PRECISION,success INTEGER NOT NULL CHECK(success IN (0,1)),error TEXT,checked_at TEXT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS agent_latency_samples(id TEXT PRIMARY KEY,target_id TEXT NOT NULL REFERENCES agent_latency_targets(id) ON DELETE CASCADE,agent_id TEXT NOT NULL,latency_ms DOUBLE PRECISION,success INTEGER NOT NULL CHECK(success IN (0,1)),error TEXT,checked_at TEXT NOT NULL,target_version TEXT)`,
 	`CREATE INDEX IF NOT EXISTS idx_agent_latency_samples_series ON agent_latency_samples(agent_id,target_id,checked_at)`,
 	`CREATE INDEX IF NOT EXISTS idx_agent_latency_samples_retention ON agent_latency_samples(checked_at)`,
+}
+
+const latencySchemaCheck = `SELECT target_version FROM agent_latency_samples LIMIT 0`
+
+func upgradeLatencySchema(ctx context.Context, db *sql.DB, pg bool, existingTx *sql.Tx) error {
+	run := func(tx *sql.Tx) error {
+		if pg {
+			if existingTx == nil {
+				if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(751425306)`); err != nil {
+					return err
+				}
+			}
+			_, err := tx.ExecContext(ctx, `ALTER TABLE agent_latency_samples ADD COLUMN IF NOT EXISTS target_version TEXT`)
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `PRAGMA table_info(agent_latency_samples)`)
+		if err != nil {
+			return err
+		}
+		hasTargetVersion := false
+		for rows.Next() {
+			var cid int
+			var name, colType string
+			var notNull, pk int
+			var dflt sql.NullString
+			if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+				rows.Close()
+				return err
+			}
+			if name == "target_version" {
+				hasTargetVersion = true
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if hasTargetVersion {
+			return nil
+		}
+		_, err = tx.ExecContext(ctx, `ALTER TABLE agent_latency_samples ADD COLUMN target_version TEXT`)
+		return err
+	}
+	if existingTx != nil {
+		return run(existingTx)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := run(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 const latencyColumns = "id,name,protocol,host,port,interval_seconds,timeout_ms,agent_ids,is_public,enabled,sort_order,created_at,updated_at"
@@ -232,6 +290,9 @@ func (a *App) scheduleLatencyJobs(ctx context.Context, now int64, agentID string
 			if err != nil {
 				return err
 			}
+			if contains(stringsOf(live["capabilities"]), directLatencyCapability) {
+				continue
+			}
 			online := agentOnline(live, now)
 			if online == nil || !*online {
 				continue
@@ -418,7 +479,7 @@ func boolInt(value bool) int {
 func validateLatencyPostgres(ctx context.Context, tx *sql.Tx) error {
 	columns := map[string]map[string]string{
 		"agent_latency_targets": {"id": "text:NO", "name": "text:NO", "protocol": "text:NO", "host": "text:NO", "port": "integer:YES", "interval_seconds": "integer:NO", "timeout_ms": "integer:NO", "agent_ids": "text:NO", "is_public": "integer:NO", "enabled": "integer:NO", "sort_order": "integer:NO", "created_at": "text:NO", "updated_at": "text:NO"},
-		"agent_latency_samples": {"id": "text:NO", "target_id": "text:NO", "agent_id": "text:NO", "latency_ms": "double precision:YES", "success": "integer:NO", "error": "text:YES", "checked_at": "text:NO"},
+		"agent_latency_samples": {"id": "text:NO", "target_id": "text:NO", "agent_id": "text:NO", "latency_ms": "double precision:YES", "success": "integer:NO", "error": "text:YES", "checked_at": "text:NO", "target_version": "text:YES"},
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT table_name,column_name,data_type,is_nullable FROM information_schema.columns WHERE table_schema=current_schema() AND table_name IN ('agent_latency_targets','agent_latency_samples')`)
 	if err != nil {
@@ -442,7 +503,7 @@ func validateLatencyPostgres(ctx context.Context, tx *sql.Tx) error {
 	if err != nil {
 		return err
 	}
-	if seen != 20 {
+	if seen != 21 {
 		return fmt.Errorf("incomplete latency schema")
 	}
 	return nil

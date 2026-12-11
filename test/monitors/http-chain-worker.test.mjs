@@ -57,7 +57,7 @@ const mf = new Miniflare({ modules: true, script: bundle.outputFiles[0].text, co
 try {
   const db = await mf.getD1Database('DB');
   const migrations = migrationPlan();
-  for (const file of migrations.filter(file => file.name !== '0058_http_chain.sql' && file.statements.length)) await db.batch(file.statements.map(sql => db.prepare(sql)));
+  for (const file of migrations.filter(file => file.name < '0058_http_chain.sql' && file.statements.length)) await db.batch(file.statements.map(sql => db.prepare(sql)));
   await db.prepare("INSERT INTO monitors(id,num_id,name,type,target,created_at,updated_at) VALUES('preserved',1,'preserved','http','https://example.com',1,1)").run();
   await db.prepare("INSERT INTO agent_uptime_daily VALUES('preserved','2026-01-01',3,2,1,1)").run();
   await db.prepare("INSERT INTO monitor_probe_samples VALUES('preserved','worker',1,'version',1,1,12)").run();
@@ -67,6 +67,7 @@ try {
   assert.equal((await db.prepare('PRAGMA foreign_key_check').all()).results.length, 0);
   await db.prepare("DELETE FROM monitors WHERE id='preserved'").run();
   assert.equal((await db.prepare('SELECT * FROM monitor_probe_samples').all()).results.length, 0);
+  for (const file of migrations.filter(file => file.name > '0058_http_chain.sql' && file.statements.length)) await db.batch(file.statements.map(sql => db.prepare(sql)));
   const request = async (path, method = 'GET', input, expected = 200) => {
     const response = await mf.dispatchFetch(`http://localhost${path}`, { method,
       headers: { authorization: `Bearer ${adminToken}`, 'content-type': 'application/json' },

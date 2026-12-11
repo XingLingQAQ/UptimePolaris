@@ -72,11 +72,12 @@ export async function dispatch(
     const transitionId = `${event.prevStatus ?? 'new'}-${event.status}`;
     const eventId = `${event.agentId ?? event.monitorId ?? event.monitorName}:${event.eventKey ?? transitionId}@${event.at}`;
     const outboxId = crypto.randomUUID();
+    const leaseToken = crypto.randomUUID();
     try {
       const inserted = await db.execute(eventsSQL[db.type].insertPending, [outboxId, eventId, channel.id, JSON.stringify({ event, channelId: channel.id }), event.at]);
       if (inserted.rowsAffected === 0) return;
       const now = Math.floor(Date.now() / 1000);
-      const claim = await db.execute(eventsSQL[db.type].claimPending, [now + 90, outboxId, now, now, now - 7 * 86400, now - 7 * 86400]);
+      const claim = await db.execute(eventsSQL[db.type].claimPending, [now + 90, leaseToken, outboxId, now, now, now - 7 * 86400, now - 7 * 86400]);
       if (claim.rowsAffected === 0) return;
     } catch (e) {
       console.error(JSON.stringify({ event: 'notify_outbox_failed', err: errMsg(e) }));
@@ -115,11 +116,11 @@ export async function dispatch(
         }),
       );
       const now = Math.floor(Date.now() / 1000);
-      try { await db.execute(eventsSQL[db.type].failPending, [now + 30, outboxId]); }
+      try { await db.execute(eventsSQL[db.type].failPending, [now + 30, outboxId, leaseToken, now]); }
       catch (e) { console.error(JSON.stringify({ event: 'notify_outbox_failed', err: errMsg(e) })); }
     } else {
       try {
-        await db.execute(eventsSQL[db.type].deletePending, [eventId, channel.id]);
+        await db.execute(eventsSQL[db.type].deletePending, [eventId, channel.id, leaseToken, Math.floor(Date.now() / 1000)]);
       } catch (e) {
         console.error(JSON.stringify({ event: 'notify_outbox_delete_failed', err: String(e) }));
       }
@@ -189,11 +190,13 @@ export async function retryPending(env: Env, now: number, budget?: ExternalReque
     if (budget && budget.remaining === 0) return;
     // 领取租约后再发送，避免并发重试重复投递。
     // Claim the lease before sending to prevent duplicate concurrent retries.
-    const claim = await db.execute(eventsSQL[db.type].claimPending, [now + 90, row.id, now, now, now - 7 * 86400, now - 7 * 86400]);
+    const leaseToken = crypto.randomUUID();
+    const claim = await db.execute(eventsSQL[db.type].claimPending, [now + 90, leaseToken, row.id, now, now, now - 7 * 86400, now - 7 * 86400]);
     if (claim.rowsAffected === 0) return;
+    const complete = () => db.execute(eventsSQL[db.type].deletePending, [row.event_id, row.channel_id, leaseToken, Math.floor(Date.now() / 1000)]);
     let payload: { event: NotifyEvent; channelId: string };
     try { payload = JSON.parse(row.payload_json) as typeof payload; }
-    catch { await db.execute(eventsSQL[db.type].deletePending, [row.event_id, row.channel_id]); return; }
+    catch { await complete(); return; }
     const channel = channels.find((item) => item.id === row.channel_id && item.id === payload.channelId);
     let validAi = true;
     if (payload.event.subscriptionId) {
@@ -221,7 +224,7 @@ export async function retryPending(env: Env, now: number, budget?: ExternalReque
     } else if (payload.event.aiModelId) {
       const { loadPresentation } = await import('../presentation/store');
       if (!(await loadPresentation(env)).config.aiEnabled) {
-        await db.execute(eventsSQL[db.type].deletePending, [row.event_id, row.channel_id]);
+        await complete();
         return;
       }
       const pg = db.type === 'postgres';
@@ -243,7 +246,7 @@ export async function retryPending(env: Env, now: number, budget?: ExternalReque
       const current = await db.queryOne<{ active: number; options_json: string; group_id: string | null }>(
         `SELECT active,options_json,group_id FROM monitors WHERE id=${db.type === 'postgres' ? '$1' : '?'}`, [payload.event.monitorId]);
       if (!current?.active) {
-        await db.execute(eventsSQL[db.type].deletePending, [row.event_id, row.channel_id]);
+        await complete();
         return;
       }
       payload.event.notificationChannelIds = monitorNotificationIds(current.options_json);
@@ -251,7 +254,7 @@ export async function retryPending(env: Env, now: number, budget?: ExternalReque
       payload.event.groupId = current.group_id;
     }
     if (!channel || !validAi || !matches(channel, payload.event)) {
-      await db.execute(eventsSQL[db.type].deletePending, [row.event_id, row.channel_id]);
+      await complete();
       return;
     }
     const startedAt = Date.now();
@@ -275,12 +278,12 @@ export async function retryPending(env: Env, now: number, budget?: ExternalReque
     });
 
     if (result.ok) {
-      await db.execute(eventsSQL[db.type].deletePending, [row.event_id, row.channel_id]);
+      await complete();
       return;
     }
     if (result.error === 'Worker external request budget exhausted') return;
     const delay = Math.min(3600, 30 * 2 ** Math.min(7, row.attempts));
-    await db.execute(eventsSQL[db.type].failPending, [now + delay, row.id]);
+    await db.execute(eventsSQL[db.type].failPending, [now + delay, row.id, leaseToken, Math.floor(Date.now() / 1000)]);
     console.error(JSON.stringify({ event: 'notify_outbox_retry_failed', channel: channel.id, err: result.error ?? 'unknown' }));
   });
 }

@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { configOption, wrangler } from '../scripts/wrangler-cli.mjs';
+import { configOption, localDevConfig, persistOption, wrangler } from '../scripts/wrangler-cli.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const config = JSON.parse(readFileSync(join(root, 'wrangler.jsonc'), 'utf8'));
@@ -55,10 +55,6 @@ assert.match(cfConfig, /PublicApi:\s*workerExports\.worker\(\{ cache: \{ enabled
 assert.match(cfConfig, /SetupConfiguration:\s*workerExports\.durableObject\(\{ state: "deleted" \}\)/);
 assert.equal(readFileSync(join(root, '.dev.vars.example'), 'utf8').trim(), 'ADMIN_TOKEN=');
 
-for (const args of [['--config', 'custom.toml'], ['--config=custom.toml'], ['-c', 'custom.toml'], ['-c=custom.toml'], ['-ccustom.toml']]) {
-  assert.equal(configOption(args).value, 'custom.toml');
-  assert.deepEqual(wrangler(['dev', ...args])[1].slice(1), ['dev', ...args]);
-}
 assert.equal(configOption(['--', '-c', 'ignored']), null);
 assert.deepEqual(wrangler(['dev'])[1].slice(-2), ['--config', join(root, 'backends/worker/wrangler.toml')]);
 const localDefaults = [...(existsSync(join(root, '.dev.vars')) ? ['--env-file', join(root, '.dev.vars')] : []), '--persist-to', join(root, '.wrangler/state'), '--config', join(root, 'backends/worker/wrangler.toml')];
@@ -66,6 +62,12 @@ assert.deepEqual(wrangler(['dev', '--', '--config=ignored'])[1].slice(1), ['dev'
 
 const tempRoot = realpathSync(tmpdir());
 const temp = mkdtempSync(join(tempRoot, 'uptime-button-test-'));
+const generated = [];
+const prepare = args => {
+  const config = localDevConfig(args);
+  if (config) generated.push(config.directory);
+  return config;
+};
 const owner = randomUUID();
 const log = join(temp, 'calls.jsonl');
 const write = (path, value) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, value); };
@@ -81,6 +83,60 @@ const run = (script, args = [], extra = {}, cwd = temp) => spawnSync(process.exe
 
 try {
   write(join(temp, '.owner'), owner);
+  const customSource = join(temp, 'custom.toml');
+  for (const args of [['--config', customSource], ['--config=' + customSource], ['-c', customSource], ['-c=' + customSource], ['-c' + customSource]]) {
+    assert.equal(configOption(args).value, customSource);
+    assert.deepEqual(wrangler(['dev', ...args])[1].slice(1), ['dev', ...args, '--persist-to', join(temp, '.wrangler/state')]);
+  }
+
+  const original = wrangler(['dev'])[1];
+  const injected = prepare(['dev']);
+  assert.ok(injected);
+  const localConfig = JSON.parse(readFileSync(injected.target, 'utf8'));
+  assert.equal(localConfig.main, join(root, 'backends/worker/src/index.ts'));
+  assert.equal(localConfig.assets.directory, join(root, 'public'));
+  assert.equal(localConfig.d1_databases[0].migrations_dir, join(root, 'database/schema/d1'));
+  assert.ok(localConfig.kv_namespaces.some(item => item.binding === 'CONFIG'));
+  const relocated = wrangler(['dev', '--config', injected.target], { sourceConfig: injected.source })[1];
+  assert.equal(persistOption(relocated).value, persistOption(original).value);
+  const envFiles = args => args.flatMap((arg, index) => arg === '--env-file' ? [args[index + 1]] : []);
+  assert.deepEqual(envFiles(relocated), envFiles(original));
+
+  const sourceDir = join(temp, 'custom');
+  mkdirSync(sourceDir);
+  const source = join(sourceDir, 'wrangler.toml');
+  const text = [
+    'name = "fixture"', 'main = "src/index.ts"',
+    '[assets]', 'directory = "./assets"',
+    '[[d1_databases]]', 'binding = "DB"', 'database_name = "fixture"', 'database_id = "fixture"', 'migrations_dir = "./migrations"',
+    '[env.preview]', 'main = "src/preview.ts"',
+    '[[env.preview.kv_namespaces]]', 'id = "existing"', 'binding = "OTHER"',
+  ].join('\n');
+  writeFileSync(source, text);
+  writeFileSync(join(sourceDir, '.dev.vars'), 'FIXTURE=base');
+  writeFileSync(join(sourceDir, '.dev.vars.preview'), 'FIXTURE=preview');
+  for (const flags of [['--config', source], ['-c', source], ['--config=' + source], ['-c' + source], ['-c=' + source]]) {
+    const custom = prepare(['dev', ...flags, '-e', 'preview']);
+    const raw = JSON.parse(readFileSync(custom.target, 'utf8'));
+    assert.equal(raw.main, join(sourceDir, 'src/index.ts'));
+    assert.equal(raw.env.preview.main, join(sourceDir, 'src/preview.ts'));
+    assert.equal(raw.assets.directory, join(sourceDir, 'assets'));
+    assert.equal(raw.env.preview.kv_namespaces.length, 2);
+    const dev = wrangler(['dev', '--config', custom.target, '-e', 'preview'], { sourceConfig: source })[1];
+    const seed = wrangler(['d1', 'execute', 'DB', '--local', ...flags, '-e', 'preview'])[1];
+    assert.equal(persistOption(dev).value, persistOption(seed).value);
+    assert.equal(persistOption(dev).value, join(sourceDir, '.wrangler/state'));
+    assert.deepEqual(envFiles(dev), [join(sourceDir, '.dev.vars.preview')]);
+    const explicit = wrangler(['dev', '--config', custom.target, '--persist-to=chosen', '--env-file=chosen.env'], { sourceConfig: source })[1];
+    assert.equal(persistOption(explicit).value, 'chosen');
+    assert.ok(explicit.includes('--env-file=chosen.env'));
+    assert.equal(envFiles(explicit).length, 0);
+  }
+  assert.equal(readFileSync(source, 'utf8'), text);
+  writeFileSync(source, text + '\n[[kv_namespaces]]\nid = "configured"\nbinding = "CONFIG"\n');
+  assert.equal(prepare(['dev', '-c', source]), null);
+  console.log('PASS local Wrangler configuration, state paths and environment files');
+
   mkdirSync(join(temp, 'backends/worker'), { recursive: true });
   for (const name of ['build.mjs', 'deploy.mjs', 'wrangler-cli.mjs', 'dev/dev-start.mjs']) {
     const target = join(temp, 'scripts', name);
@@ -319,6 +375,7 @@ try {
   } else console.log('SKIP npm 12 install policy fixture');
   console.log('PASS isolated Cloudflare build, deploy, configuration and local seed fixtures');
 } finally {
+  for (const directory of generated) rmSync(directory, { recursive: true, force: true });
   // Check ownership and directory links before cleanup; Windows also checks reparse points.
   // 递归清理前检查归属与目录链接；Windows 侧另行检查重解析点。
   try {

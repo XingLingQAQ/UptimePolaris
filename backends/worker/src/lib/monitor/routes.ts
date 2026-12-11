@@ -277,7 +277,7 @@ monitorRoutes.put('/api/monitors/:id', async (c) => {
 
     httpMethod(body.method),
     expectedStatusSpec(body.expected_status),
-    keywordSpec(body.keyword ?? null),
+    body.keyword === undefined ? stored.keyword : keywordSpec(body.keyword),
     body.interval_sec ?? null,
     body.timeout_ms ?? null,
     body.warn_days ?? null,
@@ -293,11 +293,22 @@ monitorRoutes.put('/api/monitors/:id', async (c) => {
     now,
     id,
   ] }, visibilityRevisionWrite(now, updateDb.type === 'postgres')];
+  const liveResetNeeded =
+    type !== stored.type ||
+    target !== stored.target ||
+    options !== stored.options_json ||
+    flags.ssl !== stored.check_ssl ||
+    flags.domain !== stored.check_domain ||
+    flags.dns !== stored.check_dns ||
+    agentId !== stored.agent_id ||
+    (body.method !== undefined && httpMethod(body.method) !== stored.method) ||
+    (body.expected_status !== undefined && expectedStatusSpec(body.expected_status) !== stored.expected_status) ||
+    (body.keyword !== undefined && keywordSpec(body.keyword) !== stored.keyword);
   if (type !== stored.type && (type === 'push' || stored.type === 'push')) {
-    updateWrites.push(
-      { sql: monitorSQL[updateDb.type].deletePushHeartbeats, params: [id] },
-      { sql: monitorSQL[updateDb.type].removeLiveEntry, params: [updateDb.type === 'postgres' ? id : '$.' + JSON.stringify(id)] },
-    );
+    updateWrites.push({ sql: monitorSQL[updateDb.type].deletePushHeartbeats, params: [id] });
+  }
+  if (liveResetNeeded) {
+    updateWrites.push({ sql: monitorSQL[updateDb.type].removeLiveEntry, params: [updateDb.type === 'postgres' ? id : '$.' + JSON.stringify(id)] });
   }
   if (body.group_id !== undefined) updateWrites.push({ sql: monitorSQL[updateDb.type].setGroup, params: [body.group_id ?? null, now, id] });
   if (body.tag_ids !== undefined) updateWrites.push(...monitorTagWrites(updateDb, id, body.tag_ids));
@@ -758,6 +769,11 @@ function hasAgentSource(input: unknown): boolean {
 
 function validateMiddleware(b: MonitorBody, input: unknown): string | null {
   if (!isMiddlewareType(b.type)) return null;
+  try {
+    if (!hasAgentSource(input)) return 'monitor_type_unsupported';
+  } catch {
+    return 'options_json_invalid';
+  }
   const normalized = normalizeOptions(b.type, input);
   if (normalized.error) return normalized.error;
   const error = middlewareFieldsError(b as Record<string, unknown>);
@@ -770,7 +786,6 @@ function validateMiddleware(b: MonitorBody, input: unknown): string | null {
 
 function validate(b: MonitorBody): string | null {
 
-  if (isMiddlewareType(b.type) && !hasAgentSource(b.options_json)) return 'monitor_type_unsupported';
   const name = nonEmptyString(b.name);
   if (name === null) return 'name_required';
   if (!b.type || !TYPES.includes(b.type)) return 'type_invalid';
@@ -808,7 +823,6 @@ function validateUpdate(
   b: MonitorBody,
 ): string | null {
 
-  if (isMiddlewareType(b.type ?? stored.type) && !hasAgentSource(b.options_json ?? stored.options_json)) return 'monitor_type_unsupported';
   if (b.name !== undefined && nonEmptyString(b.name) === null) return 'name_required';
   if (b.interval_sec !== undefined && (!Number.isInteger(b.interval_sec) || b.interval_sec < 60 || b.interval_sec > 86400)) return 'interval_sec_invalid';
   if (b.timeout_ms !== undefined && (!Number.isInteger(b.timeout_ms) || b.timeout_ms < 1000 || b.timeout_ms > 60000)) return 'timeout_ms_invalid';

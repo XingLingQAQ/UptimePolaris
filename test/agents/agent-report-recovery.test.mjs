@@ -13,6 +13,9 @@ const bundle = await build({
     builder.onResolve({ filter: /\/db\/factory$/ }, () => ({ path: 'factory', namespace: 'fixture' }));
     builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents:
       'export const getDB = env => env.db; export const withDBScope = (env, fn) => fn(env);' }));
+    builder.onResolve({ filter: /^cloudflare:sockets$/ }, () => ({ path: 'sockets', namespace: 'fixture-sockets' }));
+    builder.onLoad({ filter: /.*/, namespace: 'fixture-sockets' }, () => ({ contents:
+      'export function connect(){throw new Error("Unexpected Worker socket in Node fixture")}' }));
   } }],
 });
 const { dispatchRpc, isSupportedFrame } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString('base64')}`);
@@ -29,6 +32,8 @@ try {
   const env = { UPTIME: { writeDataPoint: point => points.push(point) }, db: {
     type: 'd1',
     queryOne: async (sql, params) => db.prepare(sql).get(...params) ?? null,
+    query: async (sql, params) => db.prepare(sql).all(...params),
+    execute: async (sql, params) => ({ rowsAffected: db.prepare(sql).run(...params).changes }),
     commit: async (writes) => {
       db.exec('BEGIN');
       try {
@@ -58,13 +63,16 @@ try {
     const snapshot = db.prepare('SELECT reported_at,cpu_usage FROM machine_live WHERE agent_id=?').get(monitor.id);
     assert.deepEqual({ ...snapshot }, { reported_at: now + step.latest, cpu_usage: step.latestCpu }, step.name);
     const rows = db.prepare('SELECT * FROM machine_history WHERE agent_id=? ORDER BY bucket_ts').all(monitor.id);
-    assert.deepEqual(rows.map(row => row.bucket_ts - now), step.stored, step.name);
+    const buckets = Map.groupBy(step.stored, offset => Math.floor((now + offset) / 300) * 300);
+    assert.deepEqual(rows.map(row => row.bucket_ts), [...buckets.keys()], step.name);
     for (const row of rows) {
       assert.equal(row.quality, 'aggregate');
-      for (const [key, value] of Object.entries(fixture.summary)) assert.equal(row[key], value, key);
+      const count = buckets.get(row.bucket_ts).length;
+      const sums = ['sample_count', 'cpu_samples', 'mem_samples', 'duration_sec', 'network_duration_sec', 'net_up_bytes', 'net_down_bytes'];
+      for (const [key, value] of Object.entries(fixture.summary)) assert.equal(row[key], sums.includes(key) ? value * count : value, key);
     }
     assert.equal(db.prepare('SELECT tx_bytes FROM agent_traffic_state WHERE agent_id=?').get(monitor.id).tx_bytes, step.latest === 0 ? 20 : 0);
-    assert.equal(points.filter(point => point.blobs[2] === 'agent_summary').length, rows.length);
+    assert.equal(points.filter(point => point.blobs[2] === 'agent_summary').length, step.stored.length);
   }
 
   const validBucket = now - 60;
@@ -81,6 +89,22 @@ try {
   assert.deepEqual(await dispatchRpc(env, monitor, fullReport), { ack: true, ignored: false });
   assert.equal(points.length - beforeBatch, 33);
   assert.ok(points.slice(beforeBatch).every(point => point.doubles.length <= 20 && point.blobs.length <= 20));
+  const retryReport = report(now + 3, [summary(now - 3000)]);
+  env.UPTIME.writeDataPoint = point => {
+    if (point.blobs[2] === 'agent_summary') throw new Error('analytics unavailable');
+    points.push(point);
+  };
+  await assert.rejects(dispatchRpc(env, monitor, retryReport), /analytics unavailable/);
+  const storedBeforeRetry = db.prepare('SELECT * FROM machine_history WHERE agent_id=? AND bucket_ts=?').get(monitor.id, Math.floor((now - 3000) / 300) * 300);
+  assert.equal(storedBeforeRetry.analytics_mask, 0);
+  env.UPTIME.writeDataPoint = point => points.push(point);
+  const pointsBeforeRetry = points.length;
+  assert.deepEqual(await dispatchRpc(env, monitor, retryReport), { ack: true, ignored: false });
+  assert.equal(points.length - pointsBeforeRetry, 1, 'retry exports the persisted minute without double-counting it');
+  const storedAfterRetry = db.prepare('SELECT * FROM machine_history WHERE agent_id=? AND bucket_ts=?').get(monitor.id, storedBeforeRetry.bucket_ts);
+  assert.deepEqual({ ...storedAfterRetry, analytics_mask: 0 }, { ...storedBeforeRetry });
+  assert.deepEqual(await dispatchRpc(env, monitor, retryReport), { ack: true, ignored: true });
+
   const basic = { method: 'basicReport', params: { kernel: 'fixture-kernel', mem_total: 1024, version: '0.1.0', transport: 'ws', report_interval_secs: 60, capabilities: [], name: 'fixture', os: 'Windows 11', arch: 'x86_64', cpu_model: 'fixture', cpu_cores: 2 } };
   await dispatchRpc(env, monitor, basic);
   const identity = () => ({ ...db.prepare('SELECT region,public_ip,public_ipv6 FROM machine_live WHERE agent_id=?').get(monitor.id) });

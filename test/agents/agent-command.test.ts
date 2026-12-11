@@ -30,6 +30,10 @@ assert.match(windows, /-Endpoint 'https:\/\/host.test'/);
 assert.match(windows, /-Token /);
 assert.match(windows, /'tok''en;\$\(whoami\)'/);
 assert.match(windows, /-NoRegisterCommand/);
+for (const quote of ["'", '\u2018', '\u2019', '\u201a', '\u201b']) {
+  const command = buildInstallCommand({ ...input, platformKey: 'windows-x86_64', token: `prefix${quote};Write-Output injected;#` }, 'windows');
+  assert.ok(command.includes(`-Token 'prefix${quote}${quote};Write-Output injected;#'`));
+}
 const windowsUpdate = safeInstallCommand({ ...input, platformKey: 'windows-x86_64', autoUpdate: true }, 'windows');
 assert.equal(windowsUpdate.error, null);
 assert.match(windowsUpdate.command!, /-AutoUpdate/);

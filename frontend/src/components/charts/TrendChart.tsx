@@ -39,6 +39,8 @@ export interface TrendPoint {
   value: number | null;
   /** A short line under the value in the tooltip, e.g. "2 of 9 failed". / 提示框数值下方的简短说明，例如“9 次中 2 次失败”。 */
   note?: string;
+  /** Visual tone for `note`; defaults to `'danger'`. / `note` 的视觉色调；默认 `'danger'`。 */
+  noteTone?: 'danger' | 'muted';
 }
 
 const LIGHT = { accent: '#3b82f6', danger: '#ef4444', card: '#ffffff' };
@@ -123,6 +125,7 @@ export function TrendChart({
           />
           <Tooltip
             isAnimationActive={false}
+            filterNull={false}
             cursor={{ stroke: 'currentColor', strokeOpacity: 0.16, strokeWidth: 1, strokeDasharray: '3 3' }}
             content={(props: TooltipContentProps) => (
               <TrendTooltip {...props} label={label} format={format} formatX={formatTip ?? formatX} />
@@ -135,7 +138,18 @@ export function TrendChart({
             strokeWidth={1.75}
             fill={`url(#${gradient})`}
             connectNulls={false}
-            dot={false}
+            dot={(props: { cx?: number; cy?: number; index?: number; value?: number | null }) => {
+              const { cx, cy, index, value } = props;
+              if (typeof cx !== 'number' || typeof cy !== 'number' || typeof index !== 'number' || value === null || value === undefined) {
+                return <g key={`empty-${index ?? 'x'}`} />;
+              }
+              const prev = index > 0 ? data[index - 1]?.value : null;
+              const next = index < data.length - 1 ? data[index + 1]?.value : null;
+              if ((prev !== null && prev !== undefined) || (next !== null && next !== undefined)) {
+                return <g key={`skip-${index}`} />;
+              }
+              return <circle key={`dot-${index}`} cx={cx} cy={cy} r={2.5} fill={palette.accent} />;
+            }}
             activeDot={{ r: 3.5, strokeWidth: 2, stroke: palette.card, fill: palette.accent }}
             animationDuration={650}
             isAnimationActive={!reduced}
@@ -162,6 +176,7 @@ export function TrendChart({
               <tr key={point.t}>
                 <th scope="row">{(formatTip ?? formatX)(point.t)}</th>
                 <td>{point.value === null ? '—' : format(point.value)}</td>
+                {point.note ? <td>{point.note}</td> : null}
               </tr>
             ))}
           </tbody>
@@ -196,7 +211,11 @@ function TrendTooltip({
           {point.value === null ? '—' : format(point.value)}
         </span>
       </p>
-      {point.note ? <p className="mt-1.5 text-[11.5px] text-danger-600">{point.note}</p> : null}
+      {point.note ? (
+        <p className={`mt-1.5 text-[11.5px] ${point.noteTone === 'muted' ? 'text-[var(--polaris-ink-3)]' : 'text-danger-600'}`}>
+          {point.note}
+        </p>
+      ) : null}
     </div>
   );
 }

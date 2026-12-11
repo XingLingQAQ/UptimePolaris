@@ -29,7 +29,7 @@ export function shellQuote(value: string): string {
 }
 
 export function powershellQuote(value: string): string {
-  return `'${value.replaceAll("'", "''")}'`;
+  return `'${value.replace(/['\u2018\u2019\u201a\u201b]/g, quote => quote + quote)}'`;
 }
 
 export function installModesForPlatform(platform: InstallPlatform): InstallMode[] {

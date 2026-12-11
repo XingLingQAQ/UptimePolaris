@@ -7,6 +7,8 @@ import { loadPresentation,savePresentation } from '../../backends/worker/src/lib
 import { AiStore } from '../../backends/worker/src/lib/ai/store';
 import { consumeCheckQueue } from '../../backends/worker/src/lib/queue/consumer';
 import { enqueueDueChecks } from '../../backends/worker/src/lib/queue/producer';
+import { queueEligible } from '../../backends/worker/src/lib/queue/eligibility';
+import { monitorQueueVersion } from '../../backends/worker/src/lib/monitor/writes';
 import { invalidateQueueCache, loadQueue, INITIAL_QUEUE_JSON, queueSql } from '../../backends/worker/src/lib/queue/control';
 import { AnalyticsWriter, beginAnalyticsBatch } from '../../backends/worker/src/lib/analytics-engine';
 import { writeSettings } from '../../backends/worker/src/lib/settings/store';
@@ -147,6 +149,31 @@ export async function queueScenario(env: Env, db: DBAdapter) {
     await db.execute(sql('UPDATE monitors SET target=? WHERE id=?'), ['https://changed.example', 'native']);
     await consume([changed]);
     assert.equal(calls, 2);
+    await reset();
+    await native('single-source');
+    await native('multi-source');
+    await db.execute(sql('UPDATE monitors SET options_json=? WHERE id=?'), [JSON.stringify({ check_sources: [{ type: 'worker' }, { type: 'agent', agent_id: 'unavailable' }], check_consensus: 'any_down' }), 'multi-source']);
+    const multiMonitor = (await db.query<import('../../backends/worker/src/types').Monitor>("SELECT * FROM monitors WHERE id='multi-source'"))[0];
+    assert.equal(queueEligible(multiMonitor), false);
+    for (const type of ['http', 'http_chain', 'tcp'] as const) {
+      assert.equal(queueEligible({ ...multiMonitor, type, options_json: '{}' }), true);
+      assert.equal(queueEligible({ ...multiMonitor, type, active: 0, options_json: '{}' }), false);
+      assert.equal(queueEligible({ ...multiMonitor, type, options_json: '{"check_source":{"type":"agent","agent_id":"a"}}' }), false);
+      assert.equal(queueEligible({ ...multiMonitor, type }), false);
+    }
+    await control({ enabled: true });
+    await enqueue();
+    assert.deepEqual(sent.flatMap(message => message.type === 'checks' ? message.tasks.map(task => task.id) : []), ['single-source']);
+    const injected = structuredClone(sent[0]) as Extract<CheckQueueMessage, { type: 'checks' }>;
+    injected.tasks = [{ ...injected.tasks[0], id: multiMonitor.id, version: await monitorQueueVersion(multiMonitor) }];
+    await control({ pending: { [injected.id]: { message: injected, sentAt: clock } } });
+    assert.equal((await consume([injected]))[0].acked, 1);
+    assert.equal(calls, 0, 'consumer must reject multi-source tasks even with a current version');
+    clock += 60;
+    invalidateConfig();
+    await runTick(env, clock);
+    assert.ok((await loadLiveFresh(env))['multi-source'], 'multi-source monitors remain in the passive cron lane');
+    assert.ok(sent.every(message => message.type !== 'checks' || message.tasks.every(task => task.id !== 'multi-source')));
     await reset();
     await native('atomic');
     const ac = await channel(), am = await model(ac.id, 'atomic-model');

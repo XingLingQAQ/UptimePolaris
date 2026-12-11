@@ -118,12 +118,33 @@ func newApp(ctx context.Context, c Config, offlineMigration bool) (*App, error) 
 	}
 	s, err := OpenStore(ctx, c.DatabaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("database unavailable")
+		backend := "sqlite"
+		if strings.HasPrefix(c.DatabaseURL, "postgres://") || strings.HasPrefix(c.DatabaseURL, "postgresql://") {
+			backend = "postgres"
+		}
+		stage := "open"
+		cause := err
+		var openErr *databaseOpenError
+		if errors.As(err, &openErr) {
+			if openErr.stage != "" {
+				stage = openErr.stage
+			}
+			if openErr.cause != nil {
+				cause = openErr.cause
+			}
+		}
+		slog.Error("database_startup_failed", "backend", backend, "stage", stage, "reason", sanitizeDatabaseError(cause, c.DatabaseURL))
+		return nil, err
 	}
 	users, err := s.list(ctx, "user")
 	if err != nil {
+		backend := "sqlite"
+		if s.postgres {
+			backend = "postgres"
+		}
+		slog.Error("database_startup_failed", "backend", backend, "stage", "bootstrap_users", "reason", sanitizeDatabaseError(err, c.DatabaseURL))
 		s.Close()
-		return nil, fmt.Errorf("database unavailable")
+		return nil, &databaseOpenError{stage: "bootstrap_users", cause: err}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	a := &App{config: c, store: s, mux: http.NewServeMux(), ctx: ctx, cancel: cancel, semaphore: make(chan struct{}, c.Concurrency), icmpAvailable: icmpPermission(), startedAt: time.Now(), setupReady: make(chan struct{})}
@@ -316,9 +337,15 @@ func (a *App) sameOrigin(r *http.Request) bool {
 	return err == nil && strings.EqualFold(u.Host, r.Host) && (u.Scheme == "http" || u.Scheme == "https")
 }
 func respond(w http.ResponseWriter, status int, v any) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		slog.Error("response encoding failed", "error", err)
+		status = http.StatusInternalServerError
+		data = []byte(`{"error":"internal_error"}`)
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_, _ = w.Write(append(data, '\n'))
 }
 func body(r *http.Request) (Object, error) {
 	var o Object

@@ -53,10 +53,10 @@ const d1 = {
   insertPending:
     'INSERT OR IGNORE INTO pending_notifications (id, event_id, channel_id, payload_json, created_at) VALUES (?, ?, ?, ?, ?)',
   deletePending:
-    'DELETE FROM pending_notifications WHERE event_id = ? AND channel_id = ?',
+    'DELETE FROM pending_notifications WHERE event_id = ? AND channel_id = ? AND lease_token = ? AND lease_until > ?',
   listPending: `SELECT * FROM pending_notifications WHERE next_attempt <= ? AND lease_until <= ? AND attempts < 8 AND created_at > ? AND ${d1Head} ORDER BY created_at, id LIMIT ?`,
-  claimPending: `UPDATE pending_notifications SET lease_until = ? WHERE id = ? AND next_attempt <= ? AND lease_until <= ? AND attempts < 8 AND created_at > ? AND ${d1Head}`,
-  failPending: 'UPDATE pending_notifications SET attempts = attempts + 1, next_attempt = ?, lease_until = 0 WHERE id = ?',
+  claimPending: `UPDATE pending_notifications SET lease_until = ?, lease_token = ? WHERE id = ? AND next_attempt <= ? AND lease_until <= ? AND attempts < 8 AND created_at > ? AND ${d1Head}`,
+  failPending: 'UPDATE pending_notifications SET attempts = attempts + 1, next_attempt = ?, lease_until = 0, lease_token = NULL WHERE id = ? AND lease_token = ? AND lease_until > ?',
   prunePending: 'DELETE FROM pending_notifications WHERE id IN (SELECT id FROM pending_notifications WHERE attempts >= 8 OR created_at <= ? ORDER BY created_at LIMIT 100)',
 } as const;
 
@@ -76,10 +76,10 @@ const postgres: EventsSQL = {
   insertPending:
     'INSERT INTO pending_notifications (id, event_id, channel_id, payload_json, created_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (event_id, channel_id) DO NOTHING',
   deletePending:
-    'DELETE FROM pending_notifications WHERE event_id = $1 AND channel_id = $2',
+    'DELETE FROM pending_notifications WHERE event_id = $1 AND channel_id = $2 AND lease_token = $3 AND lease_until > $4',
   listPending: `SELECT * FROM pending_notifications WHERE next_attempt <= $1 AND lease_until <= $2 AND attempts < 8 AND created_at > $3 AND ${pgHead.replace('$AGE', '$4')} ORDER BY created_at, id LIMIT $5`,
-  claimPending: `UPDATE pending_notifications SET lease_until = $1 WHERE id = $2 AND next_attempt <= $3 AND lease_until <= $4 AND attempts < 8 AND created_at > $5 AND ${pgHead.replace('$AGE', '$6')}`,
-  failPending: 'UPDATE pending_notifications SET attempts = attempts + 1, next_attempt = $1, lease_until = 0 WHERE id = $2',
+  claimPending: `UPDATE pending_notifications SET lease_until = $1, lease_token = $2 WHERE id = $3 AND next_attempt <= $4 AND lease_until <= $5 AND attempts < 8 AND created_at > $6 AND ${pgHead.replace('$AGE', '$7')}`,
+  failPending: 'UPDATE pending_notifications SET attempts = attempts + 1, next_attempt = $1, lease_until = 0, lease_token = NULL WHERE id = $2 AND lease_token = $3 AND lease_until > $4',
   prunePending: 'DELETE FROM pending_notifications WHERE id IN (SELECT id FROM pending_notifications WHERE attempts >= 8 OR created_at <= $1 ORDER BY created_at LIMIT 100)',
 };
 

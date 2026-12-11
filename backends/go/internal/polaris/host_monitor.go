@@ -10,39 +10,6 @@ import (
 
 func (a *App) logHostError(phase string, err error) { log.Printf("host_monitor %s: %v", phase, err) }
 
-func (s *Store) upgradeHostMonitor(ctx context.Context) error {
-	return s.mutateDomain(ctx, domainInventory, func(t *transaction) error {
-		agents, err := t.list("agent")
-		if err != nil {
-			return err
-		}
-		for _, agent := range agents {
-			changed := false
-			for key, value := range hostDefaults {
-				if _, ok := agent[key]; !ok {
-					agent[key] = value
-					changed = true
-				}
-			}
-			live, err := t.get("machine", str(agent, "id"))
-			if err != nil {
-				return err
-			}
-			for key, value := range hostDualStack(live) {
-				if _, ok := agent[key]; !ok {
-					agent[key] = value
-					changed = true
-				}
-			}
-			if changed {
-				if err = t.put("agent", str(agent, "id"), agent); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	})
-}
 func (a *App) hostView(ctx context.Context, agent, live Object, public bool) (Object, error) {
 	config := hostConfig(agent)
 	state, err := a.store.get(ctx, "agent_traffic", str(agent, "id"))
@@ -141,11 +108,11 @@ func (a *App) checkHostAlerts(ctx context.Context, now int64) error {
 			}
 			for _, alert := range alerts {
 				key := str(agent, "id") + ":" + str(alert, "key")
-				existing, err := t.get("agent_host_alert", key)
+				claimed, err := t.insert("agent_host_alert", key, Object{"id": key, "agent_id": agent["id"], "event_key": alert["key"], "created_at": now})
 				if err != nil {
 					return err
 				}
-				if existing != nil {
+				if !claimed {
 					continue
 				}
 				event := Object{"agentId": agent["id"], "eventKind": "agent_resource", "eventKey": alert["key"], "monitorName": agent["name"], "monitorTarget": agent["name"], "monitorType": "agent", "status": 2, "message": alert["message"], "at": now, "groupId": agent["group_id"]}
@@ -164,8 +131,8 @@ func (a *App) checkHostAlerts(ctx context.Context, now int64) error {
 					}
 					queued = true
 				}
-				if queued {
-					if err = t.put("agent_host_alert", key, Object{"id": key, "agent_id": agent["id"], "event_key": alert["key"], "created_at": now}); err != nil {
+				if !queued {
+					if err = t.remove("agent_host_alert", key); err != nil {
 						return err
 					}
 				}

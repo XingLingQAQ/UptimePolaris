@@ -40,7 +40,7 @@ import { preserveAvailability, recordAvailability } from '../monitor/availabilit
 import {
   invalidateConfig,
   invalidateLive,
-  loadLiveFresh,
+  loadLiveFreshRecovering,
   loadMonitors,
   loadPushHeartbeats,
   pendingExternalMonitors,
@@ -58,6 +58,7 @@ import { recordTickUsage } from '../settings/usage';
 import { commitTickWrites, TickLeaseLost, type TickWriteBatch } from './tick-commit';
 import { queueRouting } from '../queue/control';
 import { enqueueDueChecks } from '../queue/producer';
+import { queueEligible } from '../queue/eligibility';
 import { loadMonitorAlertDependencies, monitorAlertPolicy, monitorParentSuppressesAlerts, settleMonitorReading, settledMonitorStatus } from '../monitor/alerts';
 import { multiProbeOptions, runConsensusRound } from '../monitor/consensus';
 import { purgePublicCacheTags } from '../public/cache';
@@ -300,7 +301,7 @@ export async function runClaimedTick(env: Env, now: number, tickOwner: string, e
   let hadCheckError = false;
   if(!options.batch&&!options.deferNotifications)await retryPending(env, now, externalBudget, 10);
   await ensureOwned();
-  const monitors = (await loadMonitors(env)).filter(m=>(options.ids?options.ids.has(m.id):options.passiveOnly?!isQueueMonitor(m):true)&&(!options.batch||isQueueMonitor(m)));
+  const monitors = (await loadMonitors(env)).filter(m=>(options.ids?options.ids.has(m.id):options.passiveOnly?!queueEligible(m):true)&&(!options.batch||queueEligible(m)));
   if (!options.batch) { await scheduleLatencyJobs(env, now); await checkHostAlerts(env, now); }
   if (monitors.length === 0) return;
   const needsProbeAgents = !options.batch && monitors.some(m => m.active && isActiveProbeType(m.type) && monitorProbeSources(m).some(source => source.type === 'agent'));
@@ -311,7 +312,7 @@ export async function runClaimedTick(env: Env, now: number, tickOwner: string, e
   // Bypass the isolate cache: a stale `ts` makes a just-run monitor due again,
   // which turns overlapping ticks into duplicate checks and ring heartbeats.
   // 绕过 isolate 缓存；过期时间戳会让刚运行的监控再次到期，产生重复检查和心跳。
-  const live = await loadLiveFresh(env);
+  const live = await loadLiveFreshRecovering(env);
   const maintenance = await alertsSuppressed(env, new Date(now * 1000));
   // Cron timestamps can differ by one second.
   // Cron 时间戳可能相差一秒。
@@ -342,7 +343,7 @@ export async function runClaimedTick(env: Env, now: number, tickOwner: string, e
     const available = probeAgentAvailable(probeAgents, source, monitor.type as ActiveProbeType, now, { ssl: Boolean(monitor.check_ssl), domain: Boolean(monitor.check_domain), dns: Boolean(monitor.check_dns) });
     sourceAvailability.set(monitor.id, available);
     if (available && due.includes(monitor)) {
-      agentProbeResults.set(monitor.id, await latestAgentProbeObservation(env, monitor, live[monitor.id]?.ts ?? 0, now, live[monitor.id]?.ssl));
+      agentProbeResults.set(monitor.id, await latestAgentProbeObservation(env, monitor, live[monitor.id]?.source_last_observed_at ?? 0, now, live[monitor.id]?.ssl));
     }
   }
   const probeDue = candidateProbes.filter((monitor) => multiProbeOptions(monitor) || monitorProbeSource(monitor).type === 'worker' || (agentProbeResults.has(monitor.id) && agentProbeResults.get(monitor.id) !== null));
@@ -464,8 +465,7 @@ export async function runClaimedTick(env: Env, now: number, tickOwner: string, e
         : runCheck(m, externalBudget),
       monitorProbeSource(m).type === 'agent' ? Promise.resolve(agentProbeResults.get(m.id)!.addons) : runAddons(m, externalBudget, live[m.id]?.ssl).catch((error: unknown) => {
         hadCheckError = true;
-        console.error(JSON.stringify({ monitor: m.id, event: 'addon_check_failed', err: String(error) }));
-        return {};
+        return failedAddons(m, error);
       }),
     ]);
     return { primary, addons };
@@ -593,8 +593,13 @@ export async function runClaimedTick(env: Env, now: number, tickOwner: string, e
       observationFresh: primary.status === DOWN || pushObservedAt === undefined || pushObservedAt > (live[m.id]?.alert_observed_at ?? 0),
     });
     if (consensus) {
-      entry.consensus_round = consensus.round;
-      entry.consensus_version = consensus.version;
+      if (consensus.valid_nodes > 0) {
+        entry.consensus_round = consensus.round;
+        entry.consensus_version = consensus.version;
+      } else if (live[m.id]?.consensus_round !== undefined) {
+        entry.consensus_round = live[m.id].consensus_round;
+        entry.consensus_version = live[m.id].consensus_version;
+      }
       entry.source_available = consensus.valid_nodes > 0;
       entry.v = consensus.latency_ms;
       heartbeat.ms = consensus.latency_ms;
@@ -697,7 +702,18 @@ export async function runClaimedTick(env: Env, now: number, tickOwner: string, e
   );
 }
 
-export function isQueueMonitor(monitor:Monitor):boolean{return !multiProbeOptions(monitor)&&(monitor.type==='http'||monitor.type==='http_chain'||monitor.type==='tcp')&&monitorProbeSource(monitor).type==='worker';}
+function failedAddons(monitor: Monitor, error: unknown): Awaited<ReturnType<typeof runAddons>> {
+  if (error instanceof ExternalBudgetExceeded) return {};
+  console.error(JSON.stringify({ monitor: monitor.id, event: 'addon_check_failed', err: String(error) }));
+  const msg = `add-on check failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 512);
+  const reading: AddonReading = { st: WARN, days: null, msg, ts: Math.floor(Date.now() / 1000) };
+  if (!monitor.check_ssl && !monitor.check_domain && !monitor.check_dns) throw error;
+  return {
+    ...(monitor.check_ssl ? { ssl: { ...reading } } : {}),
+    ...(monitor.check_domain ? { domain: { ...reading } } : {}),
+    ...(monitor.check_dns ? { dns: { st: WARN, msg, ts: reading.ts } } : {}),
+  };
+}
 
 export type MonitorCheckOutcome =
   | {
@@ -739,7 +755,7 @@ async function runMonitorCheckSnapshot(env: Env, monitor: Monitor): Promise<Moni
   if (monitor.type === 'agent') return { status: 'refused', reason: 'agent' };
   if (multiProbeOptions(monitor) || monitorProbeSource(monitor).type === 'agent') return { status: 'refused', reason: 'agent_source' };
 
-  const live = await loadLiveFresh(env);
+  const live = await loadLiveFreshRecovering(env);
   const budget = new ExternalRequestBudget();
   let primary: CheckResult;
   let addons: { ssl?: AddonReading; domain?: AddonReading; dns?: DnsAddonReading };
@@ -748,10 +764,7 @@ async function runMonitorCheckSnapshot(env: Env, monitor: Monitor): Promise<Moni
     /** Primary and add-ons share one settings snapshot; keep add-on failure isolated. / 主检查与附加检查共用设置快照；附加失败单独处理。 */
     [primary, addons] = await Promise.all([
       runCheck(monitor, budget),
-      runAddons(monitor, budget, previousSsl).catch((error: unknown) => {
-        console.error(JSON.stringify({ monitor: monitor.id, event: 'addon_check_failed', err: String(error) }));
-        return {};
-      }),
+      runAddons(monitor, budget, previousSsl).catch((error: unknown) => failedAddons(monitor, error)),
     ]);
   } catch (error) {
     /**
@@ -902,7 +915,7 @@ export function applyMaintenanceToAlerts(
   now: number,
   dependencies: Monitor[] = monitors,
 ): NotifyEvent[] {
-  const notifications = events.filter((event) => !(previous[event.monitorId!]?.alert_pending && event.status === UP));
+  const notifications = events.filter((event) => !(previous[event.monitorId!]?.alert_pending && previous[event.monitorId!]?.last_alert_at === undefined && event.status === UP));
   const notified = new Set(notifications.map((event) => event.monitorId));
   const byId = new Map([...dependencies, ...monitors].map(m => [m.id, m]));
   const blocked = new Set(monitors.filter(m => monitorParentSuppressesAlerts(m, byId, previous, next)).map(m => m.id));

@@ -12,6 +12,8 @@ import { databaseIdentity } from '../db/setup-control';
 import { pollCommands, submitCommandResult } from './commands';
 import { agentIsOnline, agentStaleAfterSec } from './liveness';
 import type { MultiProbeOptions } from '../../../../../shared/monitor-consensus';
+import { DIRECT_MONITOR_PROBE_CAPABILITY } from '../../../../../shared/agent-monitor-probes';
+import { usesDirectMonitorProbes } from './direct-monitor-probes';
 
 const MAX_JOBS_PER_POLL = 4;
 const MAX_ATTEMPTS = 3;
@@ -234,6 +236,7 @@ export async function scheduleAgentProbeJobs(env: Env, monitors: Monitor[], now:
     if (!monitor.active || !isActiveProbeType(monitor.type)) continue;
     for (const source of monitorProbeSources(monitor)) {
       if (source.type !== 'agent' || !probeAgentAvailable(agents, source, monitor.type, now, { ssl: Boolean(monitor.check_ssl), domain: Boolean(monitor.check_domain), dns: Boolean(monitor.check_dns) })) continue;
+      if (JSON.parse(agents.get(source.agent_id)!.probe_capabilities ?? '[]').includes(DIRECT_MONITOR_PROBE_CAPABILITY)) continue;
       // 同一监控和时间槽只调度一次；版本用于识别配置变更后的旧结果。
       // Schedule each monitor and time slot once; the version identifies results from older configurations.
       const scheduledAt = Math.floor(now / monitor.interval_sec) * monitor.interval_sec;
@@ -399,6 +402,23 @@ export async function latestAgentProbeObservation(env: Env, monitor: Monitor, af
   if (source.type !== 'agent') return null;
   const version = await sourceVersion(monitor, source);
   const db = getDB(env);
+  if (await usesDirectMonitorProbes(env, source.agent_id)) {
+    const row = await db.queryOne<{ scheduled_at: number; observed_at: number; status: Status; latency_ms: number; status_code: number; message: string; steps_json: string; days_left: number | null; records_json: string; addons_json: string }>(
+      db.type === 'postgres'
+        ? 'SELECT scheduled_at,observed_at,status,latency_ms,status_code,message,steps_json,days_left,records_json,addons_json FROM monitor_probe_samples WHERE monitor_id=$1 AND node_id=$2 AND scheduled_at>=$3 AND source_version=$4 AND observed_at>$5 AND observed_at>=$6 ORDER BY scheduled_at DESC LIMIT 1'
+        : 'SELECT scheduled_at,observed_at,status,latency_ms,status_code,message,steps_json,days_left,records_json,addons_json FROM monitor_probe_samples WHERE monitor_id=? AND node_id=? AND scheduled_at>=? AND source_version=? AND observed_at>? AND observed_at>=? ORDER BY scheduled_at DESC LIMIT 1',
+      [monitor.id, source.agent_id, now - monitor.interval_sec - Math.ceil(monitor.timeout_ms / 1000) - 120, version, after, now - monitor.interval_sec]);
+    if (!row) return null;
+    const incoming = JSON.parse(row.addons_json);
+    const requested = probeAddonRequest(monitor, source.agent_id, undefined, now);
+    for (const key of Object.keys(requested) as (keyof typeof requested)[]) if (!incoming[key]) delete requested[key];
+    const addons = parseProbeAddons(incoming, requested, source.agent_id, Number(row.scheduled_at), now)!;
+    const savedSsl = reuseAgentSsl(monitor, source.agent_id, previousSsl, now);
+    if (!addons.ssl && savedSsl) addons.ssl = savedSsl;
+    return { addons, runId: `${monitor.id}:${source.agent_id}:${row.scheduled_at}:${version}`, observedAt: Number(row.observed_at),
+      status: Number(row.status) as Status, latencyMs: Number(row.latency_ms), statusCode: Number(row.status_code), message: row.message,
+      steps: JSON.parse(row.steps_json) ?? undefined, daysLeft: row.days_left ?? undefined, records: JSON.parse(row.records_json) ?? undefined };
+  }
   const row = await db.queryOne<Record<string, unknown>>(
     db.type === 'postgres'
       ? "SELECT run_id, observed_at, status, status_code, latency_ms, message, addons_json FROM agent_probe_jobs WHERE monitor_id=$1 AND agent_id=$2 AND source_version=$3 AND state='completed' AND observed_at>$4 AND observed_at >= $5 ORDER BY observed_at DESC LIMIT 1"
@@ -420,10 +440,17 @@ export async function latestAgentProbeObservation(env: Env, monitor: Monitor, af
 export async function pruneAgentProbeJobs(env: Env, now: number): Promise<void> {
   const db = getDB(env);
   const cutoff = db.type === 'postgres' ? '$1' : '?';
+  const monitors = await db.query<{ id: string }>('SELECT id FROM monitors');
+  for (const monitor of monitors) await db.execute(db.type === 'postgres'
+    ? 'DELETE FROM monitor_probe_samples WHERE monitor_id=$1 AND scheduled_at<$2'
+    : 'DELETE FROM monitor_probe_samples WHERE monitor_id=? AND scheduled_at<?', [monitor.id, now - 86400]);
+  const activeAgents = await db.query<{ agent_id: string }>(
+    "SELECT DISTINCT agent_id FROM agent_probe_jobs WHERE state IN ('pending', 'leased')");
+  for (const agent of activeAgents) await db.execute(db.type === 'postgres'
+    ? "DELETE FROM agent_probe_jobs WHERE agent_id=$1 AND state IN ('pending', 'leased') AND scheduled_at<$2 AND scheduled_at + interval_sec<$2"
+    : "DELETE FROM agent_probe_jobs WHERE agent_id=? AND state IN ('pending', 'leased') AND scheduled_at<?2 AND scheduled_at + interval_sec<?2", [agent.agent_id, now - POLL_GRACE_SEC]);
   await db.commit([
-    { sql: `DELETE FROM monitor_probe_samples WHERE observed_at < ${cutoff}`, params: [now - 86400] },
     { sql: `DELETE FROM agent_probe_jobs WHERE state='expired' AND scheduled_at < ${cutoff}`, params: [now - 3600] },
-    { sql: `DELETE FROM agent_probe_jobs WHERE state IN ('pending', 'leased') AND scheduled_at + interval_sec < ${cutoff}`, params: [now - POLL_GRACE_SEC] },
     { sql: `DELETE FROM agent_probe_jobs WHERE state='completed' AND completed_at < ${cutoff}`, params: [now - RESULT_TTL_SEC] },
     { sql: `DELETE FROM agent_probe_jobs WHERE latency_target_id IS NULL
         AND NOT EXISTS (SELECT 1 FROM monitors m WHERE m.id=agent_probe_jobs.monitor_id AND m.active=1)` },

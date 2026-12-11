@@ -90,7 +90,8 @@ try {
     const detail=await request(`/api/admin/agents/${agent.id}/detail`);assert.equal(detail.status,200);assert.equal(detail.body.probe_targets.length,1);
   }
   assert.equal((await request(`/api/monitors/${id}/check`,'POST')).body.error,'agent_source_not_probeable');
-  await complete(now,[0,1]);entry=await tick(now+60);assert.equal(entry.st,2);assert.equal(entry.v,20);
+  entry=await tick(now+60);assert.equal(entry.st,4);assert.equal(entry.consensus_round,undefined);
+  await complete(now,[0,1]);await db.prepare('UPDATE cron_tick_lease SET completed_minute=-1').run();entry=await tick(now+61);assert.equal(entry.st,2);assert.equal(entry.v,20);
   await complete(now+60,[0,0]);entry=await tick(now+120);assert.equal(entry.fails,1);
   await db.prepare('UPDATE cron_tick_lease SET completed_minute=-1').run();entry=await tick(now+121);assert.equal(entry.fails,1);
   await complete(now+120,[0,0]);entry=await tick(now+180);assert.equal(entry.st,0);assert.equal(entry.fails,2);assert.equal(entry.v,null);

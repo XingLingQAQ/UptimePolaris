@@ -105,7 +105,7 @@ func validateThemeLayoutRef(value any, declaration Object, view string, seen map
 			return false
 		}
 	}
-	if block != nil && block["repeatable"] != true && seen[kind] {
+	if block != nil && block["repeatable"] == false && seen[kind] {
 		return false
 	}
 	seen[kind] = true
@@ -302,7 +302,7 @@ func validateThemeLayoutView(value any, declaration Object, view string) bool {
 		if declared != nil && declared["collapsible"] == false && boolean(block["collapsed"]) {
 			return false
 		}
-		if declared != nil && declared["repeatable"] != true && seenTypes[kind] {
+		if declared != nil && declared["repeatable"] == false && seenTypes[kind] {
 			return false
 		}
 		if declared != nil && declared["removable"] == false && !boolean(block["visible"]) {

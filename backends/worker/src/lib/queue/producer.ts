@@ -1,7 +1,7 @@
 import type { CheckQueueTask } from '../../../../../shared/check-queue';
 import type { Env, Monitor } from '../../types';
 import { getDB } from '../db/factory';
-import { monitorProbeSource } from '../agent/probes';
+import { queueEligible } from './eligibility';
 import { monitorQueueVersion } from '../monitor/writes';
 import { loadLiveFresh } from '../monitor/store';
 import { loadPresentation } from '../presentation/store';
@@ -11,7 +11,6 @@ import { cleanupDueSubscriptionDocuments } from '../subscriptions/runtime';
 import { ExternalRequestBudget } from '../http/request-budget';
 import { commitTickWrites } from '../jobs/tick-commit';
 import { invalidateQueueCache, loadQueue, queueWrite, taskKey } from './control';
-export const queueEligible = (monitor: Monitor) => Boolean(monitor.active && (monitor.type === 'http' || monitor.type === 'http_chain' || monitor.type === 'tcp') && monitorProbeSource(monitor).type === 'worker');
 export async function enqueueDueChecks(env: Env, now: number, owner: string, ensure: () => Promise<void>, budget: ExternalRequestBudget): Promise<void> {
   let snapshot = await loadQueue(env, { fresh: true });
   if (!snapshot.state.enabled)

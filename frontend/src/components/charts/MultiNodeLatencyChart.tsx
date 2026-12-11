@@ -54,9 +54,25 @@ export function MultiNodeLatencyChart({
 
   const visibleSeries = useMemo(() => series.filter((item) => !item.hidden), [series]);
 
+  const seriesData = useMemo(() => {
+    return new Map(
+      visibleSeries.map((item) => {
+        const points = item.history
+          .filter((point) => Number.isFinite(point.timestamp))
+          .slice()
+          .sort((a, b) => a.timestamp - b.timestamp)
+          .map((point) => ({
+            t: point.timestamp,
+            [item.id]: point.status !== 0 && Number.isFinite(point.latency_ms) ? point.latency_ms : null,
+          }));
+        return [item.id, points];
+      }),
+    );
+  }, [visibleSeries]);
+
   const data = useMemo<ChartRow[]>(() => {
     const byTime = new Map<number, ChartRow>();
-    for (const item of series) {
+    for (const item of visibleSeries) {
       for (const point of item.history) {
         if (!Number.isFinite(point.timestamp)) continue;
         let row = byTime.get(point.timestamp);
@@ -68,7 +84,7 @@ export function MultiNodeLatencyChart({
       }
     }
     return [...byTime.values()].sort((a, b) => a.t - b.t);
-  }, [series]);
+  }, [visibleSeries]);
 
   return (
     <div
@@ -81,11 +97,12 @@ export function MultiNodeLatencyChart({
       }}
     >
       <ResponsiveContainer width="100%" height="100%">
-        <LineChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 0 }} aria-label={label}>
+        <LineChart margin={{ top: 8, right: 8, bottom: 0, left: 0 }} aria-label={label}>
           <CartesianGrid vertical={false} />
           <XAxis
             dataKey="t"
             type="number"
+            allowDuplicatedCategory={false}
             domain={['dataMin', 'dataMax']}
             tickFormatter={formatX}
             tickLine={false}
@@ -119,6 +136,7 @@ export function MultiNodeLatencyChart({
               <Line
                 key={item.id}
                 type="monotone"
+                data={seriesData.get(item.id) ?? []}
                 dataKey={item.id}
                 name={item.label}
                 stroke={stroke}
@@ -175,22 +193,30 @@ function MultiNodeTooltip({
   formatX: (t: number) => string;
 }) {
   if (!active || !payload?.length) return null;
-  const row = payload[0]?.payload as ChartRow | undefined;
-  if (!row) return null;
+  const firstPayload = payload[0]?.payload as ChartRow | undefined;
+  const timestamp = firstPayload?.t;
+  if (typeof timestamp !== 'number' || !Number.isFinite(timestamp)) return null;
+
+  const valuesById = new Map<string, number>();
+  for (const entry of payload) {
+    if (typeof entry.dataKey === 'string' && typeof entry.value === 'number' && Number.isFinite(entry.value)) {
+      valuesById.set(entry.dataKey, entry.value);
+    }
+  }
 
   return (
     <div className="min-w-[11rem] rounded-[10px] border border-[var(--polaris-line)] bg-[var(--polaris-card)] px-3 py-2.5 shadow-[var(--polaris-shadow-float)]">
-      <p className="polaris-num text-[11.5px] text-[var(--polaris-ink-4)]">{formatX(row.t)}</p>
+      <p className="polaris-num text-[11.5px] text-[var(--polaris-ink-4)]">{formatX(timestamp)}</p>
       <div className="mt-1.5 flex flex-col gap-1">
         {series.map((item) => {
-          const value = row[item.id];
+          const value = valuesById.get(item.id);
           const color = dark ? item.colorDark : item.colorLight;
           return (
             <p key={item.id} className="flex items-center gap-2 text-[12px] text-[var(--polaris-ink-3)]">
               <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-[3px]" style={{ backgroundColor: color }} />
               <span className="truncate">{item.label}</span>
               <span className="polaris-num ml-auto pl-3 text-[12.5px] font-semibold text-[var(--polaris-ink)]">
-                {typeof value === 'number' && Number.isFinite(value) ? `${Math.round(value)}ms` : '—'}
+                {value !== undefined ? `${Math.round(value)}ms` : '—'}
               </span>
             </p>
           );

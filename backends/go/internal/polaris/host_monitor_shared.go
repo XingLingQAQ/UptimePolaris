@@ -176,9 +176,21 @@ func trafficView(config, state Object, now int64) Object {
 		used = rx
 	}
 	out := project(config, []string{"traffic_quota_bytes", "traffic_quota_mode", "traffic_reset_day", "traffic_alert_percent"})
-	out["traffic_tx_bytes"], out["traffic_rx_bytes"], out["traffic_used_bytes"], out["traffic_used_percent"] = tx, rx, used, nil
-	if quota := number(config["traffic_quota_bytes"]); quota > 0 {
-		out["traffic_used_percent"] = used / quota * 100
+	out["traffic_tx_bytes"], out["traffic_rx_bytes"], out["traffic_used_bytes"], out["traffic_used_percent"] = nil, nil, nil, nil
+	if validNumber(tx) {
+		out["traffic_tx_bytes"] = tx
+	}
+	if validNumber(rx) {
+		out["traffic_rx_bytes"] = rx
+	}
+	if validNumber(used) {
+		out["traffic_used_bytes"] = used
+		if quota := number(config["traffic_quota_bytes"]); quota > 0 {
+			percent := used / quota * 100
+			if validNumber(percent) {
+				out["traffic_used_percent"] = percent
+			}
+		}
 	}
 	out["traffic_cycle_start"], out["traffic_cycle_end"] = hostISO(start), hostISO(end)
 	return out

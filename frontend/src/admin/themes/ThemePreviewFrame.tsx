@@ -37,9 +37,12 @@ export function ThemeSandbox({ preview, onReady, className }: { preview: ThemePr
   latest.current = preview;
   const readyRef = useRef(onReady);
   readyRef.current = onReady;
-  const nonce = useMemo(() => crypto.randomUUID(), [preview.versionKey, preview.definition.id]);
   const [entry, setEntry] = useState<{ html: string | null; error: string | null }>({ html: null, error: null });
-  const revision = useMemo(() => JSON.stringify([preview.values, preview.contentHtml]), [preview.values, preview.contentHtml]);
+  const revision = useMemo(
+    () => JSON.stringify([preview.versionKey, preview.definition.id, preview.prefix, preview.definition.entry, preview.values, preview.contentHtml, preview.headCode]),
+    [preview.versionKey, preview.definition.id, preview.prefix, preview.definition.entry, preview.values, preview.contentHtml, preview.headCode],
+  );
+  const nonce = useMemo(() => crypto.randomUUID(), [revision]);
 
   useEffect(() => {
     let cancelled = false;
@@ -83,8 +86,12 @@ export function ThemeSandbox({ preview, onReady, className }: { preview: ThemePr
   useEffect(() => { readyRef.current?.(false); }, [revision, srcDoc]);
 
   useEffect(() => {
+    let active = true;
     const pending = new Map<string, AbortController>();
-    const send = (requestId: string, ok: boolean, data?: unknown, error?: string) => frame.current?.contentWindow?.postMessage({ type: 'polaris-theme:response', nonce, requestId, ok, data, error }, '*');
+    const send = (target: Window | null, requestId: string, ok: boolean, data?: unknown, error?: string) => {
+      if (!active || !target || frame.current?.contentWindow !== target) return;
+      target.postMessage({ type: 'polaris-theme:response', nonce, requestId, ok, data, error }, '*');
+    };
 
     async function publicRead(method: string, params: unknown, signal: AbortSignal) {
       const current = latest.current;
@@ -149,9 +156,10 @@ export function ThemeSandbox({ preview, onReady, className }: { preview: ThemePr
 
     function handle(event: MessageEvent) {
       // sandbox 使用不透明来源，因此同时校验窗口引用与本次预览的 nonce。 / The sandbox has an opaque origin, so check both the window reference and preview nonce.
-      if (event.source !== frame.current?.contentWindow || event.data?.nonce !== nonce) return;
+      const sourceWindow = frame.current?.contentWindow;
+      if (!sourceWindow || event.source !== sourceWindow || event.data?.nonce !== nonce) return;
       if (event.data.type === 'polaris-theme:ready') {
-        frame.current?.contentWindow?.postMessage({ type: 'polaris-theme:ready-ack', nonce }, '*');
+        sourceWindow.postMessage({ type: 'polaris-theme:ready-ack', nonce }, '*');
         readyRef.current?.(true);
         return;
       }
@@ -161,15 +169,22 @@ export function ThemeSandbox({ preview, onReady, className }: { preview: ThemePr
       pending.set(message.requestId, controller);
       const timeout = window.setTimeout(() => controller.abort(), 12000);
       void publicRead(message.method, message.params, controller.signal)
-        .then((data) => send(message.requestId, true, data), (error: unknown) => send(message.requestId, false, undefined, error instanceof Error ? error.message : String(error)))
+        .then(
+          (data) => {
+            if (!controller.signal.aborted) send(sourceWindow, message.requestId, true, data);
+          },
+          (error: unknown) => {
+            if (!controller.signal.aborted) send(sourceWindow, message.requestId, false, undefined, error instanceof Error ? error.message : String(error));
+          },
+        )
         .finally(() => { window.clearTimeout(timeout); pending.delete(message.requestId); });
     }
 
     window.addEventListener('message', handle);
-    return () => { window.removeEventListener('message', handle); pending.forEach((controller) => controller.abort()); pending.clear(); };
+    return () => { active = false; window.removeEventListener('message', handle); pending.forEach((controller) => controller.abort()); pending.clear(); };
   }, [nonce]);
 
   if (entry.error) return <p className="m-4 rounded-medium border border-danger/40 bg-danger/5 p-3 text-small text-danger">{entry.error}</p>;
   if (srcDoc === null) return <div className="p-5 text-small text-default-500">{t('previewLoading')}</div>;
-  return <iframe key={revision} ref={frame} title={t('previewTitle', { name: preview.manifest.name })} sandbox="allow-scripts" srcDoc={srcDoc} className={'border-0 bg-white ' + (className ?? '')} />;
+  return <iframe key={nonce} ref={frame} title={t('previewTitle', { name: preview.manifest.name })} sandbox="allow-scripts" srcDoc={srcDoc} className={'border-0 bg-white ' + (className ?? '')} />;
 }

@@ -11,7 +11,7 @@ const types = ['redis', 'postgres', 'mysql', 'grpc', 'smtp', 'imap', 'mqtt'];
 try {
   const db = await mf.getD1Database('DB');
   const plan = migrationPlan();
-  for (const file of plan.filter(file => file.name !== '0060_middleware.sql')) if (file.statements.length) await db.batch(file.statements.map(sql => db.prepare(sql)));
+  for (const file of plan.filter(file => file.name < '0060_middleware.sql')) if (file.statements.length) await db.batch(file.statements.map(sql => db.prepare(sql)));
   await db.prepare("INSERT INTO monitors(id,num_id,name,type,target,created_at,updated_at) VALUES('preserved',1,'Preserved','http','https://example.com',1,1)").run();
   await db.prepare("INSERT INTO agent_uptime_daily VALUES('preserved','2026-01-01',3,2,1,1)").run();
   await db.prepare("INSERT INTO monitor_probe_samples VALUES('preserved','worker',1,'version',1,1,12)").run();
@@ -22,6 +22,11 @@ try {
     assert.equal((await db.prepare('SELECT latency_ms FROM monitor_probe_samples').first()).latency_ms, 12);
     assert.equal((await db.prepare('PRAGMA foreign_key_check').all()).results.length, 0);
   }
+  for (const [index, type] of types.entries()) await db.prepare("INSERT INTO monitors(id,num_id,name,type,target,options_json,created_at,updated_at) VALUES(?,?,?,?,?,?,1,1)").bind(`preserved-${type}`, index + 2, 'Preserved', type, 'example.com:1234', '{"fixture":true}').run();
+  await db.batch(migration.statements.map(sql => db.prepare(sql)));
+  for (const type of types) assert.equal((await db.prepare('SELECT options_json FROM monitors WHERE id=?').bind(`preserved-${type}`).first()).options_json, '{"fixture":true}');
+  await db.prepare("DELETE FROM monitors WHERE id LIKE 'preserved-%'").run();
+  for (const file of plan.filter(file => file.name > '0060_middleware.sql')) if (file.statements.length) await db.batch(file.statements.map(sql => db.prepare(sql)));
   const request = async (path, method = 'GET', body, expected = 200) => {
     const response = await mf.dispatchFetch(`http://localhost${path}`, { method, headers: { authorization: 'Bearer middleware-fixture', 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     const data = await response.json(); assert.equal(response.status, expected, `${method} ${path}: ${JSON.stringify(data)}`); return data;
@@ -30,6 +35,11 @@ try {
   assert.ok(['dns', 'tls', 'websocket', ...types].every(type => caps.monitoring.types.includes(type)));
   assert.deepEqual(caps.monitoring.nativeTypes, ['http', 'http_chain', 'tcp']);
   const secret = 'orchid/probe+value';
+  for (const options_json of ['not json', 'null', '[]', 'true']) {
+    for (const path of ['/api/monitors', '/api/monitors/check']) {
+      assert.equal((await request(path, 'POST', { name: 'Invalid options', type: 'redis', target: 'example.com:6379', options_json }, 400)).error, 'options_json_invalid');
+    }
+  }
   for (const [index, type] of types.entries()) {
     assert.ok(caps.monitoring.types.includes(type)); assert.ok(!caps.monitoring.nativeTypes.includes(type));
     const input = { name: 'Middleware', type, target: 'example.com', options_json: { password: secret } };
@@ -45,7 +55,6 @@ try {
   for (const path of ['/api/monitors', '/api/overview', '/api/public/monitors', '/api/public/status']) {
     const data = await request(path); assert.ok(!JSON.stringify(data).includes(secret), path);
   }
-  await db.batch(migration.statements.map(sql => db.prepare(sql)));
   assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM monitors WHERE type IN ('redis','postgres','mysql','grpc','smtp','imap','mqtt')").first()).n, 7);
   assert.equal((await db.prepare("SELECT options_json FROM monitors WHERE id='middleware-redis'").first()).options_json, JSON.stringify({ password: secret }));
   for (const index of ['idx_monitors_num_id', 'idx_monitors_push_token', 'idx_monitors_push_token_unique', 'idx_monitors_agent_id', 'idx_monitors_public_active']) {
