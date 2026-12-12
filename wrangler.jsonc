@@ -10,6 +10,28 @@
     "SetupConfiguration": { "type": "durable-object", "state": "deleted" }
   },
   "analytics": { "binding": "ANALYTICS_SQL" },
+  // 资源绑定必须声明在这里，否则每次部署都会覆盖掉控制台绑定的 D1/KV/Analytics Engine/Queue。
+  // Resource bindings must be declared here, or every deploy wipes the dashboard-bound D1/KV/Analytics Engine/Queue.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "uptimepolaris",
+      "database_id": "f934be4d-1f2f-4499-85d7-7231a673f944",
+      "migrations_dir": "database/schema/d1"
+    }
+  ],
+  "kv_namespaces": [
+    { "binding": "CONFIG", "id": "3af74e3a72e84bca9a18313a05692cdf" }
+  ],
+  "analytics_engine_datasets": [
+    { "binding": "UPTIME", "dataset": "uptimepolaris" }
+  ],
+  "queues": {
+    "producers": [{ "binding": "CHECK_QUEUE", "queue": "uptimepolaris" }],
+    "consumers": [
+      { "queue": "uptimepolaris", "max_batch_size": 1, "max_batch_timeout": 5, "max_concurrency": 1 }
+    ]
+  },
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
@@ -24,5 +46,5 @@
   },
   "triggers": { "crons": ["* * * * *"] },
   "observability": { "enabled": true },
-  "vars": { "PBKDF2_ITERATIONS": "5000" }
+  "vars": { "PBKDF2_ITERATIONS": "5000", "UPTIME_DATASET": "uptimepolaris" }
 }
