@@ -11,7 +11,7 @@
     "build": "node ../../scripts/build.mjs"
   },
   "dependencies": {
-    "hono": "^4.13.24",
+    "hono": "^4.13.26",
     "postgres": "^3.4.11"
   },
   "devDependencies": {
